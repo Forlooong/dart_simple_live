@@ -1,5 +1,7 @@
 """Offline checks for the manual unified-release trust boundary."""
 import copy
+import plistlib
+import zipfile
 import base64
 import unittest
 from pathlib import Path
@@ -8,7 +10,7 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 from prepare_update_release import (
     JOBS, TARGETS, minimum_sdk, notes_for_app, release_body, release_changes, sha,
-    validate_run, verify_uploaded,
+    validate_run, verify_ipa, verify_uploaded,
 )
 
 
@@ -60,16 +62,39 @@ class UpdateReleaseTest(unittest.TestCase):
         self.jobs = [{'name': name, 'conclusion': 'success', 'run_attempt': 2}
                      for name in JOBS]
 
-    def test_complete_run_and_eight_target_packages(self):
+    def test_complete_run_and_nine_target_packages(self):
         validate_run(self.run, self.jobs)
-        self.assertEqual(len(TARGETS), 8)
-        self.assertEqual(len(set(TARGETS)), 8)
-        self.assertEqual(JOBS, {'android-apk', 'tv-apk', 'windows', 'linux'})
-        self.assertEqual({target[2] for target in TARGETS}, {'android', 'windows', 'linux'})
-        for name in ('ios', 'macos'):
-            extra = {'name': name, 'conclusion': 'success', 'run_attempt': 2}
-            with self.subTest(name=name), self.assertRaises(ValueError):
-                validate_run(self.run, [*self.jobs, extra])
+        self.assertEqual(len(TARGETS), 9)
+        self.assertEqual(len(set(TARGETS)), 9)
+        self.assertEqual(JOBS, {'android-apk', 'tv-apk', 'ios', 'windows', 'linux'})
+        self.assertEqual({target[2] for target in TARGETS}, {'android', 'ios', 'windows', 'linux'})
+        self.assertIn(('main', 'iOS', 'ios', 'arm64'), TARGETS)
+        with self.assertRaises(ValueError):
+            validate_run(self.run, [j for j in self.jobs if j['name'] != 'ios'])
+        with self.assertRaises(ValueError):
+            validate_run(self.run, [*self.jobs, {'name': 'macos', 'conclusion': 'success',
+                                                'run_attempt': 2}])
+
+    def test_ipa_bundle_identity_matches_source_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'Simple-Live-iOS.ipa'
+            info = {'CFBundleIdentifier': 'com.xycz.simple-live',
+                    'CFBundleShortVersionString': '1.12.39',
+                    'CFBundleVersion': '11140'}
+            for changed in (None, *info):
+                data = info if changed is None else {**info, changed: 'incorrect'}
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr('Payload/Runner.app/Info.plist', plistlib.dumps(data))
+                with self.subTest(changed=changed):
+                    if changed is None:
+                        verify_ipa(path, '1.12.39', 11140)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'IPA identity/version'):
+                            verify_ipa(path, '1.12.39', 11140)
+            with zipfile.ZipFile(path, 'w') as archive:
+                archive.writestr('Info.plist', plistlib.dumps(info))
+            with self.assertRaisesRegex(ValueError, 'IPA Info.plist'):
+                verify_ipa(path, '1.12.39', 11140)
 
     def test_untrusted_or_incomplete_run_is_rejected(self):
         for key, value in [('event', 'pull_request'), ('head_branch', 'other'),
