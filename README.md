@@ -24,11 +24,12 @@
 ## APP支持平台
 
 - [x] Android
+- [x] iOS（GitHub Releases 未签名 IPA，需自行签名）
 - [x] Windows `BETA`
 - [x] Linux `BETA`
 - [x] Android TV `BETA`
 
-当前维护 Android、Android TV、Windows 和 Linux。iOS 和 macOS 已停止维护及发布。
+当前维护 Android、Android TV、iOS、Windows 和 Linux。macOS 暂不发布。
 
 ## 项目结构
 

@@ -1,16 +1,16 @@
 # Unified installer builds and version management
 
 One workflow, `Build installers` (`installers.yml`), runs on
-`master` pushes or manually. Its four independent jobs build Android, Android TV,
-Windows and Linux. A failed platform does not prevent the other jobs
+`master` pushes or manually. Its five independent jobs build Android, Android TV,
+iOS, Windows and Linux. A failed platform does not prevent the other jobs
 from completing. Installer builds do not create tags or GitHub Releases.
 
 ## Manual publication and application updates
 
 The separate `Prepare or publish update` workflow accepts a successful `Build
-installers` run ID from this repository's `master` branch. All four jobs must pass
-in the same attempt. It checks the eight installer artifacts against their GitHub
-SHA-256 digests and rechecks APK signatures, package IDs, ABI and versions. Select
+installers` run ID from this repository's `master` branch. All five jobs must pass
+in the same attempt. It checks the nine installer artifacts against their GitHub
+SHA-256 digests and rechecks APK signatures, package IDs, ABI and versions, and the IPA bundle ID and both version fields. Select
 `publish: false` first to inspect the review artifact. Select `publish: true` only
 after reviewing the packages, licenses and source. Publication creates a draft,
 uploads all files, and then makes it the latest release. An existing release/tag
@@ -59,7 +59,7 @@ required before claiming a tested end-to-end update.
 
 ## Version source of truth
 
-The main app's three platforms share `simple_live_app/pubspec.yaml`; TV uses
+The main app's four platforms share `simple_live_app/pubspec.yaml`; TV uses
 `simple_live_tv_app/pubspec.yaml`. Installed versions come from these committed
 files, never GitHub run counters. Replacing a workflow or rerunning a build cannot
 reset the installed version. Artifact filenames additionally include run number,
@@ -97,6 +97,10 @@ building, including Android's maximum versionCode and Windows uint16 components.
   CI checks actual manifest IDs and version values. Updates must use the same ABI,
   package ID and signing identity with an increased versionCode. Switching ABI is
   not guaranteed to be an upgrade, because offsets differ.
+- iOS: unsigned arm64 IPA, retaining bundle ID `com.xycz.simple-live` and sharing
+  the main APK source version and base build number. APK versionCodes include ABI
+  offsets, which are not used on iOS. The IPA must be signed and provisioned
+  separately before installation; the updater only opens the release page.
 - Windows: unsigned x64 installer EXE. Inno AppId remains `com.xycz.simplelive` and
   the default per-user path is `%LOCALAPPDATA%\Programs\Simple Live`. Existing
   install locations are reused. CI verifies executable numeric version and a
@@ -133,7 +137,7 @@ before claiming end-to-end upgrade success.
 
 ## Downloads and evidence
 
-The workflow uploads eight installer files: six APKs, one EXE and one DEB. Each is an individual artifact with `archive: false`, retained for 14 days.
+The workflow uploads nine installer files: six APKs, one IPA, one EXE and one DEB. Each is an individual artifact with `archive: false`, retained for 14 days.
 No outer ZIPs, source bundles, checksum files or lockfiles are extra downloads.
 Summaries contain only the package version and download links. Checksums and
 build details remain in the step logs. Native libraries,

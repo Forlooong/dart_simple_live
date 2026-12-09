@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -11,12 +12,14 @@ import zipfile
 
 from publish_prerelease import GitHub, require
 from verify_apk_signer import expected_signer, verify_report
+from verify_installer_identity import BUNDLE_IDS
 
 REPOSITORY = 'Forlooong/dart_simple_live'
-JOBS = {'android-apk', 'tv-apk', 'windows', 'linux'}
+JOBS = {'android-apk', 'tv-apk', 'ios', 'windows', 'linux'}
 TARGETS = [('main', 'Android', 'android', arch) for arch in ('arm32', 'arm64', 'x64')] + [
     ('tv', 'Android-TV', 'android', arch) for arch in ('arm32', 'arm64', 'x64')] + [
-    ('main', 'Windows', 'windows', 'x64'), ('main', 'Linux', 'linux', 'x64')]
+    ('main', 'Windows', 'windows', 'x64'), ('main', 'Linux', 'linux', 'x64'),
+    ('main', 'iOS', 'ios', 'arm64')]
 
 
 def sha(path):
@@ -85,7 +88,19 @@ def validate_run(run, jobs):
             'Require a successful trusted master installer run')
     require({j['name'] for j in jobs} == JOBS and len(jobs) == len(JOBS) and
             all(j['conclusion'] == 'success' and j['run_attempt'] == run['run_attempt']
-                for j in jobs), 'All four jobs must succeed in the same attempt')
+                for j in jobs), 'All five jobs must succeed in the same attempt')
+
+
+def verify_ipa(path, name, build):
+    """Recheck the iPhone app version in the actual uploaded IPA, not its filename."""
+    with zipfile.ZipFile(path) as archive:
+        info = 'Payload/Runner.app/Info.plist'
+        require(archive.namelist().count(info) == 1, 'Missing or duplicate IPA Info.plist')
+        values = plistlib.loads(archive.read(info))
+    require(values.get('CFBundleIdentifier') == BUNDLE_IDS['ios'] and
+            values.get('CFBundleShortVersionString') == name and
+            str(values.get('CFBundleVersion')) == str(build),
+            'IPA identity/version does not match the main app source version')
 
 
 def verify_uploaded(assets, output):
@@ -148,7 +163,8 @@ def main():
         name, build = versions[app]
         identity = f'{name}+{build}-r{run["run_number"]}.{run["run_attempt"]}-{actual[:7]}'
         suffix = {'android': f'{arch}-ReleaseSigned.apk',
-                  'windows': 'x64-Setup-Unsigned.exe', 'linux': 'x64.deb'}[platform]
+                  'windows': 'x64-Setup-Unsigned.exe', 'linux': 'x64.deb',
+                  'ios': 'arm64-Unsigned.ipa'}[platform]
         filename = f'Simple-Live-{identity}-{label}-{suffix}'
         matches = [a for a in artifacts if a['name'] == filename]
         require(len(matches) == 1, f'Missing installer {filename}')
@@ -172,6 +188,8 @@ def main():
         item = {'platform': platform, 'arch': arch, 'build': build,
                 'size': target.stat().st_size, 'sha256': sha(target),
                 'url': f'https://github.com/{REPOSITORY}/releases/download/{tag}/{filename}'}
+        if platform == 'ios':
+            verify_ipa(target, name, build)
         if platform == 'android':
             report = subprocess.check_output([args.apksigner, 'verify', '--print-certs', str(target)], text=True)
             baseline = root / 'tool/signing-baseline.json'
@@ -203,7 +221,7 @@ def main():
     description = re.sub(r'^• ', '- ', changes, flags=re.M)
     notes = ((description + '\n\n') if description else '') + (
         '- Android / TV 可使用相同签名的新版覆盖安装；桌面端下载对应安装包更新。\n'
-        '- 本分支提供 Android、Android TV、Windows 和 Linux 安装包。\n\n'
+        '- iOS 提供未签名 arm64 IPA，需自行签名后安装，不是 App Store 发行版。\n\n'
         '基于 [Simple Live](https://github.com/xiaoyaocz/dart_simple_live)，'
         '由 Forlooong 维护。源码、GPLv3 许可证及第三方声明见附件。\n')
     (output.parent / 'release-notes.md').write_text(release_body(notes, manifest_bytes), encoding='utf-8')
