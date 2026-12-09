@@ -18,7 +18,12 @@ runs:
         dart pub get --enforce-lockfile
         dart analyze --no-fatal-warnings lib
         dart analyze --no-fatal-warnings test
-        dart test --exclude-tags network
+        if [[ "${RUNNER_OS:-}" == macOS ]]; then
+          # The loopback timing contracts are sensitive to contention on hosted Intel Macs.
+          dart test --exclude-tags network --concurrency=1
+        else
+          dart test --exclude-tags network
+        fi
     - name: Test idle and hidden renderer lifecycle
       shell: bash
       working-directory: packages/canvas_danmaku
