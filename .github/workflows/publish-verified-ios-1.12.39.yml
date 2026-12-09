@@ -1,0 +1,92 @@
+name: Attach verified iOS 1.12.39 to the existing release
+on:
+  push:
+    branches: [codex/publish-ios-1.12.39]
+    paths: [.github/workflows/publish-verified-ios-1.12.39.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-verified-ios-1.12.39
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    if: github.repository == 'Forlooong/dart_simple_live' && github.ref == 'refs/heads/codex/publish-ios-1.12.39'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: 7b921a84bcd0e9408b6f632579ca293a47db6617
+      RELEASE_TAG: fork-main-1.12.39-build11140-tv-1.7.29-build10634
+      IPA: Simple-Live-1.12.39+11140-7b921a8-iOS-arm64-Unsigned.ipa
+      APK: Simple-Live-1.12.39+11140-r23.1-7b921a8-Android-arm64-ReleaseSigned.apk
+      RUN: '48334199959'
+      JOB: '148410582893'
+      ARTIFACT: '16303885563'
+      BUILD_HEAD: 57ccdab19b3c9cd0783c65b4f100cf1f338d38a3
+      ZIP_SHA256: 9bc274f6df0c9b06b36d407dbdaf97b75e889919a6ccc1c80ecd91275f0e8b4f
+    steps:
+      - name: Verify the passed build, exact package, and existing Android release
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          cd "$RUNNER_TEMP"
+          gh api "repos/$repo/actions/runs/$RUN" | jq -e --arg sha "$BUILD_HEAD" '
+            .head_sha == $sha and .event == "pull_request" and .conclusion == "success" and
+            .path == ".github/workflows/ios-backfill-1.12.39.yml"
+          ' >/dev/null
+          gh api "repos/$repo/actions/jobs/$JOB" | jq -e --argjson run "$RUN" '
+            .run_id == $run and .name == "build" and .conclusion == "success" and
+            any(.steps[]; .name == "Verify exact published source" and .conclusion == "success") and
+            any(.steps[]; .name == "Test the iOS simulator" and .conclusion == "success") and
+            any(.steps[]; .name == "Build and verify unsigned arm64 IPA" and .conclusion == "success")
+          ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT" |
+            jq -e --argjson run "$RUN" --arg sha "$BUILD_HEAD" --arg zip "sha256:$ZIP_SHA256" '
+              .name == "verified-ios-backfill" and .digest == $zip and .expired == false and
+              .workflow_run.id == $run and .workflow_run.head_sha == $sha
+            ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT/zip" > artifact.zip
+          printf '%s  artifact.zip\n' "$ZIP_SHA256" | sha256sum -c -
+          unzip -p artifact.zip "$IPA" > "$IPA"
+          unzip -p artifact.zip IPA-SHA256SUMS.txt > original-checksum
+          test -s "$IPA"
+          sha="$(sha256sum "$IPA" | cut -d ' ' -f1)"
+          test "$sha" = "$(cut -d ' ' -f1 original-checksum)"
+          unzip -tq "$IPA"
+          python3 - "$IPA" <<'PY'
+          import plistlib
+          import sys
+          import zipfile
+          with zipfile.ZipFile(sys.argv[1]) as ipa:
+              info = plistlib.loads(ipa.read("Payload/Runner.app/Info.plist"))
+              assert info["CFBundleIdentifier"] == "com.xycz.simple-live"
+              assert info["CFBundleShortVersionString"] == "1.12.39"
+              assert info["CFBundleVersion"] == "11140"
+              assert ipa.getinfo("Payload/Runner.app/Runner").file_size > 0
+          PY
+          gh api "repos/$repo/git/ref/tags/$RELEASE_TAG" |
+            jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          gh api "repos/$repo/releases/latest" > release.json
+          jq -e --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" --arg apk "$APK" '
+            .tag_name == $tag and .target_commitish == $sha and
+            (.draft or .prerelease or .immutable | not) and
+            ([.assets[] | select(.name == $apk and .state == "uploaded")] | length == 1)
+          ' release.json >/dev/null
+          gh release download "$RELEASE_TAG" --repo "$repo" --pattern update.json
+          jq -e --arg sha "$SOURCE_SHA" --arg apk "$APK" '
+            .sourceSha == $sha and .main.version == "1.12.39" and
+            any(.main.packages[]; .platform == "android" and .arch == "arm64" and (.url | endswith("/" + $apk)))
+          ' update.json >/dev/null
+          if ! jq -e --arg ipa "$IPA" 'any(.assets[]; .name == $ipa)' release.json >/dev/null; then
+            gh release upload "$RELEASE_TAG" "$IPA" --repo "$repo"
+          fi
+          printf 'IPA SHA-256: %s\n' "$sha"
+          gh api "repos/$repo/releases/tags/$RELEASE_TAG" |
+            jq -er --arg ipa "$IPA" --arg digest "sha256:$sha" '
+              .assets[] | select(.name == $ipa and .digest == $digest and .state == "uploaded" and .size > 0) | .browser_download_url
+            ' | tee -a "$GITHUB_STEP_SUMMARY"
