@@ -1,5 +1,5 @@
 name: Build installers
-run-name: "Build all platforms · Main 1.12.40+11141 · TV 1.7.30+10635 · #${{ github.run_number }}"
+run-name: "Build all platforms · Main 1.12.41+11142 · TV 1.7.31+10636 · #${{ github.run_number }}"
 
 on:
   push:
@@ -554,7 +554,7 @@ jobs:
         run: printf '[iOS IPA · unsigned](%s)\n' "$DOWNLOAD_URL" >> "$GITHUB_STEP_SUMMARY"
 
   windows:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-2022
     timeout-minutes: 60
     defaults:
@@ -569,6 +569,28 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
+      - name: Provide ZIP extraction for a cold Flutter SDK cache
+        run: |
+          set -euo pipefail
+          bin="$(mktemp -d "$RUNNER_TEMP/flutter-zip.XXXXXX")"
+          cat > "$bin/unzip" <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $# != 5 || "$1" != "-q" || "$2" != "-o" || "$4" != "-d" ]]; then
+            echo 'Expected unzip -q -o ARCHIVE -d DESTINATION' >&2
+            exit 2
+          fi
+          exec python -m zipfile -e "$(cygpath -w "$3")" "$(cygpath -w "$5")"
+          BASH
+          chmod +x "$bin/unzip"
+          printf '%s\n' zip-probe > "$bin/source.txt"
+          python -m zipfile -c "$bin/probe.zip" "$bin/source.txt"
+          mkdir "$bin/output with spaces"
+          "$bin/unzip" -q -o "$bin/probe.zip" -d "$bin/output with spaces"
+          cmp "$bin/source.txt" "$bin/output with spaces/source.txt"
+          if ! command -v unzip >/dev/null; then
+            cygpath -w "$bin" >> "$GITHUB_PATH"
+          fi
       - name: Check version and prepare build identity
         id: metadata
         run: python ../tool/version.py metadata main
@@ -576,7 +598,7 @@ jobs:
         with:
           flutter-version: '3.38.10'
           channel: stable
-          cache: true
+          cache: ${{ github.event_name != 'pull_request' }}
       - name: Set up Rust native targets
         uses: ./.github/actions/setup-native
       - name: Build console with native asset bundle
@@ -591,7 +613,7 @@ jobs:
         with:
           flutter-version: '3.47.9'
           channel: stable
-          cache: true
+          cache: ${{ github.event_name != 'pull_request' }}
       - name: Restore locked Windows app packages
         run: |
           cp pubspec.windows.lock pubspec.lock
