@@ -477,7 +477,7 @@ jobs:
 
   ios:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: macos-15
+    runs-on: macos-26-intel
     env:
       # connectivity_plus uses APIs introduced in the Apple 26 SDKs.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -531,6 +531,7 @@ jobs:
         run: |
           set -euo pipefail
           test -d build/ios/iphoneos/Runner.app
+          lipo build/ios/iphoneos/Runner.app/Runner -verify_arch arm64
           mkdir -p build/ipa/Payload build/artifacts
           ditto build/ios/iphoneos/Runner.app build/ipa/Payload/Runner.app
           (cd build/ipa && zip -qry "../artifacts/Simple-Live-${APP_VERSION}-iOS-arm64-Unsigned.ipa" Payload)
