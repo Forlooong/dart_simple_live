@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:simple_live_core/simple_live_core.dart' show PlaybackOutput;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:simple_live_app/app/danmaku_rule_validation.dart';
 
@@ -137,30 +138,36 @@ class AppSettingsController extends GetxController {
     customPlayerOutput.value = LocalStorageService.instance
         .getValue(LocalStorageService.kCustomPlayerOutput, false);
 
-    videoOutputDriver.value = LocalStorageService.instance.getValue(
+    final output = PlaybackOutput(Platform.operatingSystem);
+    final vo = LocalStorageService.instance.getValue(
       LocalStorageService.kVideoOutputDriver,
-      Platform.isAndroid ? "gpu" : "libmpv",
+      output.defaultVideo,
     );
+    videoOutputDriver.value = output.supportsVideo(vo)
+        ? vo
+        : output.defaultVideo;
 
-    audioOutputDriver.value = LocalStorageService.instance.getValue(
+    final defaultAudio = switch (Platform.operatingSystem) {
+      'android' => 'audiotrack',
+      'ios' => 'audiounit',
+      'linux' => 'pulse',
+      'windows' => 'wasapi',
+      'macos' => 'coreaudio',
+      _ => 'sdl',
+    };
+    final ao = LocalStorageService.instance.getValue(
       LocalStorageService.kAudioOutputDriver,
-      Platform.isAndroid
-          ? "audiotrack"
-          : Platform.isLinux
-              ? "pulse"
-              : Platform.isWindows
-                  ? "wasapi"
-                  : Platform.isIOS
-                      ? "audiounit"
-                      : Platform.isMacOS
-                          ? "coreaudio"
-                          : "sdl",
+      defaultAudio,
     );
+    audioOutputDriver.value = output.supportsAudio(ao) ? ao : defaultAudio;
 
-    videoHardwareDecoder.value = LocalStorageService.instance.getValue(
+    final hwdec = LocalStorageService.instance.getValue(
       LocalStorageService.kVideoHardwareDecoder,
-      Platform.isAndroid ? "auto-safe" : "auto",
+      output.defaultDecoder,
     );
+    videoHardwareDecoder.value = output.supportsDecoder(hwdec)
+        ? hwdec
+        : output.defaultDecoder;
 
     autoUpdateFollowEnable.value = LocalStorageService.instance
         .getValue(LocalStorageService.kAutoUpdateFollowEnable, true);

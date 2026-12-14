@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 class LivePlayUrl {
   /// 播放地址
   final List<String> urls;
@@ -12,11 +10,8 @@ class LivePlayUrl {
     this.headers,
   });
 
+  // Provider payloads can contain signed URLs, cookies and chat credentials.
   @override
-  String toString() {
-    return json.encode({
-      "urls": urls,
-      "headers": headers.toString(),
-    });
-  }
+  String toString() =>
+      'LivePlayUrl(lines: ${urls.length}, headers: ${headers?.length ?? 0})';
 }

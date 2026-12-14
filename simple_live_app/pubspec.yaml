@@ -1,5 +1,5 @@
 name: simple_live_app
-version: 1.12.41+11142
+version: 1.12.42+11143
 publish_to: none
 description: "Simple Live APP"
 environment:
@@ -66,7 +66,6 @@ dependencies:
   wakelock_plus: ^1.4.0 #屏幕常亮
   file_picker: ^10.3.7 #文件选择
   window_manager: ^0.5.1 #窗口管理
-  floating: ^6.0.0 #PIP画中画
   flutter_inappwebview: ^6.1.5 #WebView
   connectivity_plus: ^7.0.0 #网络状态
   qr_code_scanner_plus: ^2.0.14 #二维码扫描

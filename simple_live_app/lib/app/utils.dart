@@ -387,26 +387,22 @@ class Utils {
     return num.toString();
   }
 
-  /// 检查相册权限
+  /// Modern Android MediaStore needs no gallery access to add our own image.
   static Future<bool> checkPhotoPermission() async {
     try {
-      if (!Platform.isIOS) {
-        return true;
-      }
-      var status = await Permission.photos.status;
-      if (status == PermissionStatus.granted) {
-        return true;
-      }
-      status = await Permission.photos.request();
-      if (status.isGranted) {
-        return true;
+      final Permission permission;
+      if (Platform.isIOS) {
+        permission = Permission.photosAddOnly;
+      } else if (Platform.isAndroid &&
+          (await deviceInfo.androidInfo).version.sdkInt < 29) {
+        permission = Permission.storage;
       } else {
-        SmartDialog.showToast(
-          "请授予相册访问权限",
-        );
-        return false;
+        return true;
       }
-    } catch (e) {
+      var status = await permission.status;
+      if (status.isDenied) status = await permission.request();
+      return status.isGranted || status.isLimited;
+    } catch (_) {
       return false;
     }
   }

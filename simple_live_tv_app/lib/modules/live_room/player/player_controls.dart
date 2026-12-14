@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:get/get.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:simple_live_core/simple_live_core.dart' show PlaybackSource;
 import 'package:simple_live_tv_app/app/app_focus_node.dart';
 import 'package:simple_live_tv_app/app/app_style.dart';
 import 'package:simple_live_tv_app/app/controller/app_settings_controller.dart';
@@ -413,8 +414,7 @@ void showPlayerSettings(LiveRoomController controller) {
                   value: controller.currentQuality,
                   onChanged: (e) {
                     Get.back();
-                    controller.currentQuality = e;
-                    controller.getPlayUrl();
+                    controller.getPlayUrl(e);
                   },
                 ),
               ),
@@ -428,7 +428,9 @@ void showPlayerSettings(LiveRoomController controller) {
                   autofocus: lineFoucsNode.isFoucsed.value,
                   items: controller.playUrls
                       .asMap()
-                      .map((i, e) => MapEntry(i, "线路${i + 1}"))
+                      .map(
+                        (i, e) => MapEntry(i, PlaybackSource.lineLabel(i, e)),
+                      )
                       .cast<int, String>(),
                   value: controller.currentLineIndex,
                   onChanged: (e) {

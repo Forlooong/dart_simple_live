@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:simple_live_core/src/common/core_error.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
+import 'package:simple_live_core/src/common/request_context.dart';
 import 'package:simple_live_core/src/common/playback_response.dart';
 import 'package:simple_live_core/src/common/live_status_parser.dart';
 import 'package:simple_live_core/src/danmaku/douyu_danmaku.dart';
@@ -108,32 +110,37 @@ class DouyuSite extends LiveSite {
     );
 
     final response = playbackData(result, id, codeKey: 'error');
-    var cdns = <String>[];
-    for (var item in playbackList(response['cdnsWithName'], id)) {
-      final cdn = playbackMap(item, id)['cdn'];
-      if (cdn is! String || cdn.isEmpty) invalidPlayback(id);
-      cdns.add(cdn);
+    final cdnList = playbackList(response['cdnsWithName'], id);
+    final primary = <String>{};
+    final fallback = <String>{};
+    for (final item in cdnList.whereType<Map>()) {
+      final cdn = item['cdn'];
+      if (cdn is! String || cdn.trim().isEmpty) continue;
+      (cdn.startsWith('scdn') ? fallback : primary).add(cdn);
     }
-
-    // 如果cdn以scdn开头，将其放到最后
-    cdns.sort((a, b) {
-      if (a.startsWith("scdn") && !b.startsWith("scdn")) {
-        return 1;
-      } else if (!a.startsWith("scdn") && b.startsWith("scdn")) {
-        return -1;
-      }
-      return 0;
-    });
-
-    for (var value in playbackList(response['multirates'], id)) {
-      final item = playbackMap(value, id);
-      if (item['rate'] is! int || item['name'] is! String) invalidPlayback(id);
+    final cdns = [...primary, ...fallback];
+    final rates = playbackList(response['multirates'], id);
+    final seen = <int>{};
+    for (final item in rates.whereType<Map>()) {
+      final rate = item['rate'];
+      if (rate is! int || item['name'] is! String || !seen.add(rate)) continue;
       qualities.add(
         LivePlayQuality(
           id: item['rate'].toString(),
           quality: item["name"].toString(),
           data: DouyuPlayData(item["rate"], cdns),
         ),
+      );
+    }
+    if ((cdnList.isNotEmpty && cdns.isEmpty) ||
+        (rates.isNotEmpty && qualities.isEmpty)) {
+      invalidPlayback(id);
+    }
+    if (cdns.isEmpty || qualities.isEmpty) {
+      throw CoreError(
+        '没有可用播放线路',
+        kind: CoreErrorKind.noPlayableSource,
+        site: id,
       );
     }
     return qualities;
@@ -145,7 +152,8 @@ class DouyuSite extends LiveSite {
     required LivePlayQuality quality,
   }) async {
     var args = detail.data.toString();
-    var data = quality.data as DouyuPlayData;
+    final data = quality.data;
+    if (data is! DouyuPlayData) invalidPlayback(id);
 
     final urls = await collectPlaybackUrls<String>(data.cdns,
         (cdn) => getPlayUrl(detail.roomId, args, data.rate, cdn), id);
@@ -158,7 +166,7 @@ class DouyuSite extends LiveSite {
     int rate,
     String cdn,
   ) async {
-    args += "&cdn=$cdn&rate=$rate";
+    args += "&cdn=${Uri.encodeQueryComponent(cdn)}&rate=$rate";
     var result = await HttpClient.instance.postJson(
       "https://www.douyu.com/lapi/live/getH5Play/$roomId",
       data: args,
@@ -204,65 +212,90 @@ class DouyuSite extends LiveSite {
   }
 
   @override
-  Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
-    Map roomInfo = await _getRoomInfo(roomId);
+  Future<LiveRoomDetail> getRoomDetail({required String roomId}) =>
+      _roomDetail(roomId, includeTime: true);
 
-    Map h5RoomInfo = await HttpClient.instance.getJson(
-      "https://www.douyu.com/swf_api/h5room/$roomId",
-      queryParameters: {},
-      header: {
-        'referer': 'https://www.douyu.com/$roomId',
-        'user-agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43',
-      },
-    );
-    String? showTime = h5RoomInfo["data"]?["show_time"]?.toString();
+  @override
+  Future<LiveRoomDetail> getPlaybackDetail({required String roomId}) =>
+      _roomDetail(roomId, includeTime: false);
 
-    var jsEncResult = await HttpClient.instance.getText(
-      "https://www.douyu.com/swf_api/homeH5Enc?rids=$roomId",
-      queryParameters: {},
-      header: {
-        'referer': 'https://www.douyu.com/$roomId',
-        'user-agent':
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43",
-      },
-    );
-    var crptext = json.decode(jsEncResult)["data"]["room$roomId"].toString();
-
-    if (showTime != null && showTime.isNotEmpty) {
-      try {
-        int startTimeStamp = int.parse(showTime);
-        int currentTimeStamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        int durationInSeconds = currentTimeStamp - startTimeStamp;
-
-        int hours = durationInSeconds ~/ 3600;
-        int minutes = (durationInSeconds % 3600) ~/ 60;
-        int seconds = durationInSeconds % 60;
-
-        String formattedDuration =
-            '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
-        print('斗鱼直播间 $roomId 开播时长: $formattedDuration');
-      } catch (e) {
-        print('计算开播时长出错: $e');
-      }
+  Future<LiveRoomDetail> _roomDetail(
+    String roomId, {
+    required bool includeTime,
+  }) async {
+    final room = await _getRoomInfo(roomId);
+    final live = LiveStatusParser.douyu(room);
+    final replay = room['videoLoop'] == 1;
+    final realId = room['room_id']?.toString() ?? roomId;
+    String? showTime;
+    String? signed;
+    if (live || replay) {
+      // The start time is optional. It must not prevent a working signed URL.
+      final time = live && includeTime
+          ? _startTime(realId)
+          : Future<String?>.value();
+      final script = await HttpClient.instance.getText(
+        'https://www.douyu.com/swf_api/homeH5Enc?rids=$roomId',
+        header: {
+          'referer': 'https://www.douyu.com/$roomId',
+          'user-agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43',
+        },
+      );
+      final data = playbackMap(json.decode(script), id)['data'];
+      final source = playbackMap(data, id)['room$roomId'];
+      if (source is! String || source.isEmpty) invalidPlayback(id);
+      RequestContext.current?.check();
+      signed = await DouyuSign.getSign(source, realId);
+      showTime = await time;
+      RequestContext.current?.check();
     }
-
     return LiveRoomDetail(
-      cover: roomInfo["room_pic"].toString(),
-      online: int.tryParse(roomInfo["room_biz_all"]["hot"].toString()) ?? 0,
-      roomId: roomInfo["room_id"].toString(),
-      title: roomInfo["room_name"].toString(),
-      userName: roomInfo["owner_name"].toString(),
-      userAvatar: roomInfo["owner_avatar"].toString(),
-      introduction: roomInfo["show_details"].toString(),
-      notice: "",
-      status: roomInfo["show_status"] == 1 && roomInfo["videoLoop"] != 1,
-      danmakuData: roomInfo["room_id"].toString(),
-      data: await DouyuSign.getSign(crptext, roomInfo["room_id"].toString()),
-      url: "https://www.douyu.com/$roomId",
-      isRecord: roomInfo["videoLoop"] == 1,
+      cover: room['room_pic']?.toString() ?? '',
+      online:
+          int.tryParse(
+            optionalPlaybackMap(room['room_biz_all'])['hot']?.toString() ?? '',
+          ) ??
+          0,
+      roomId: realId,
+      title: room['room_name']?.toString() ?? '',
+      userName: room['owner_name']?.toString() ?? '',
+      userAvatar: room['owner_avatar']?.toString() ?? '',
+      introduction: room['show_details']?.toString() ?? '',
+      notice: '',
+      status: live,
+      danmakuData: realId,
+      data: signed,
+      url: 'https://www.douyu.com/$roomId',
+      isRecord: replay,
       showTime: showTime,
     );
+  }
+
+  @override
+  Future<String?> resolveLiveStartTime(LiveRoomDetail detail) async {
+    if (!detail.status || detail.showTime != null) return detail.showTime;
+    return _startTime(detail.roomId);
+  }
+
+  Future<String?> _startTime(String roomId) async {
+    try {
+      final request = RequestContext.child(timeout: const Duration(seconds: 2));
+      final info = await request.run(
+        () => HttpClient.instance.getJson(
+          'https://www.douyu.com/swf_api/h5room/$roomId',
+          header: {
+            'referer': 'https://www.douyu.com/$roomId',
+            'user-agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43',
+          },
+        ),
+      );
+      return playbackStartSeconds(info['data']?['show_time']);
+    } catch (_) {
+      // This optional request has a separate token from the signing request.
+      return null;
+    }
   }
 
   @override
@@ -309,13 +342,15 @@ class DouyuSite extends LiveSite {
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43',
       },
     );
-    Map roomInfo;
-    if (result is String) {
-      roomInfo = json.decode(result)["room"];
-    } else {
-      roomInfo = result["room"];
+    try {
+      final root = playbackMap(
+        result is String ? json.decode(result) : result,
+        id,
+      );
+      return playbackMap(root['room'], id);
+    } on FormatException {
+      invalidPlayback(id);
     }
-    return roomInfo;
   }
 
   //生成指定长度的16进制随机字符串
@@ -385,16 +420,9 @@ class DouyuSite extends LiveSite {
     final live = LiveStatusParser.douyu(room);
     if (!live) return const LiveRoomStatus(live: false);
     // Status and start time do not need homeH5Enc or a signing JS runtime.
-    final result = await HttpClient.instance.getJson(
-      'https://www.douyu.com/swf_api/h5room/$roomId',
-      header: {
-        'referer': 'https://www.douyu.com/$roomId',
-        'user-agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36',
-      },
-    );
-    return LiveRoomStatus(live: true,
-        showTime: result['data']?['show_time']?.toString());
+    final time = await _startTime(room['room_id']?.toString() ?? roomId);
+    RequestContext.current?.check();
+    return LiveRoomStatus(live: true, showTime: time);
   }
 
   int parseHotNum(String hn) {

@@ -102,6 +102,19 @@ class LiveSite {
     );
   }
 
+  /// Video refresh must not wait for a separate chat endpoint.
+  Future<LiveRoomDetail> getPlaybackDetail({required String roomId}) =>
+      getRoomDetail(roomId: roomId);
+
+  /// Optional metadata for clients that display elapsed live time. Resolve it
+  /// after opening the video so this endpoint cannot delay playback.
+  Future<String?> resolveLiveStartTime(LiveRoomDetail detail) async =>
+      detail.showTime;
+
+  /// Called when connecting chat, independently of video and its retries.
+  Future<dynamic> getDanmakuArgs(LiveRoomDetail detail) async =>
+      detail.danmakuData;
+
   /// 读取房间清晰度
   Future<List<LivePlayQuality>> getPlayQualites({
     required LiveRoomDetail detail,

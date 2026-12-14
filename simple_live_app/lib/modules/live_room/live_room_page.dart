@@ -105,9 +105,9 @@ class LiveRoomPage extends GetView<LiveRoomController> {
       return page;
     }
     return PlayerPictureInPicture(
-      status: controller.pipStatus,
+      status: controller.pip.active,
       room: page,
-      playerBuilder: (_) => buildMediaPlayer(),
+      playerBuilder: (_) => buildMediaPlayer(pictureInPicture: true),
     );
   }
 
@@ -238,7 +238,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
     );
   }
 
-  Widget buildMediaPlayer() {
+  Widget buildMediaPlayer({bool pictureInPicture = false}) {
     var boxFit = BoxFit.contain;
     double? aspectRatio;
     if (AppSettingsController.instance.scaleMode.value == 0) {
@@ -263,6 +263,9 @@ class LiveRoomPage extends GetView<LiveRoomController> {
           pauseUponEnteringBackgroundMode: false,
           resumeUponEnteringForegroundMode: false,
           controls: (state) {
+            if (pictureInPicture) {
+              return Stack(children: [buildDanmuView(state, controller)]);
+            }
             return playerControls(state, controller);
           },
           aspectRatio: aspectRatio,
@@ -846,8 +849,10 @@ class LiveRoomPage extends GetView<LiveRoomController> {
                 controller.saveScreenshot();
               },
             ),
-            Visibility(
-              visible: Platform.isAndroid,
+            ValueListenableBuilder<bool>(
+              valueListenable: controller.pip.available,
+              builder: (_, available, child) =>
+                  available ? child! : const SizedBox.shrink(),
               child: ListTile(
                 leading: const Icon(Icons.picture_in_picture),
                 title: const Text("小窗播放"),

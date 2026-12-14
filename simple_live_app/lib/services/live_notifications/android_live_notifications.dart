@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:simple_live_core/simple_live_core.dart';
@@ -11,6 +12,12 @@ import 'live_check_runner.dart';
 import 'notification_store.dart';
 import 'notification_subscription.dart';
 
+bool get supportsLiveReminders =>
+    defaultTargetPlatform == TargetPlatform.android ||
+    defaultTargetPlatform == TargetPlatform.iOS;
+
+// Must match the registered BGAppRefreshTask and the Info.plist allow-list.
+const appleLiveCheckTask = 'com.xycz.simple-live.selected-rooms';
 const liveCheckTask = 'simple_live.selected_rooms.check.v1';
 const liveCheckUniqueName = 'simple_live.selected_rooms.periodic.v1';
 const liveReminderSummaryPayload = 'simple_live.reminder_center.v1';
@@ -23,7 +30,37 @@ const liveNotificationChannel = AndroidNotificationChannel(
 
 const liveNotificationInitialization = InitializationSettings(
   android: AndroidInitializationSettings('ic_live_notification'),
+  iOS: DarwinInitializationSettings(
+    requestAlertPermission: false,
+    requestBadgePermission: false,
+    requestSoundPermission: false,
+  ),
 );
+
+Future<bool> liveNotificationsAllowed(
+  FlutterLocalNotificationsPlugin plugin, {
+  bool request = false,
+}) async {
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
+    final apple = plugin
+        .resolvePlatformSpecificImplementation<
+          IOSFlutterLocalNotificationsPlugin
+        >();
+    if (request &&
+        await apple?.requestPermissions(alert: true, sound: true) != true) {
+      return false;
+    }
+    return (await apple?.checkPermissions())?.isEnabled == true;
+  }
+  final android = plugin
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >();
+  if (request && await android?.requestNotificationsPermission() != true) {
+    return false;
+  }
+  return await android?.areNotificationsEnabled() == true;
+}
 
 Future<FileNotificationStore> openNotificationStore() async {
   final support = await getApplicationSupportDirectory();
@@ -41,7 +78,11 @@ int liveNotificationId(String roomKey) {
 @pragma('vm:entry-point')
 void liveNotificationCallbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
-    if (!Platform.isAndroid || task != liveCheckTask) return true;
+    final apple = Platform.isIOS;
+    if ((!apple && !Platform.isAndroid) ||
+        task != (apple ? appleLiveCheckTask : liveCheckTask)) {
+      return true;
+    }
     try {
       // No foreground services, player initialization or Hive access here.
       CoreLog.enableLog = false;
@@ -52,11 +93,16 @@ void liveNotificationCallbackDispatcher() {
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
           >();
-      if (await android?.areNotificationsEnabled() != true) return true;
+      if (!await liveNotificationsAllowed(notifications)) return true;
       await android?.createNotificationChannel(liveNotificationChannel);
       final sites = <String, Future<LiveSite>>{};
       await LiveCheckRunner(
         store: store,
+        // iOS refresh windows are short. The persisted cursor resumes next time.
+        budget: apple
+            ? const Duration(seconds: 20)
+            : const Duration(minutes: 7),
+        roomTimeout: Duration(seconds: apple ? 7 : 20),
         check: (room) async {
           final site = await sites.putIfAbsent(
             room.siteId,
@@ -90,6 +136,7 @@ void liveNotificationCallbackDispatcher() {
               autoCancel: true,
               category: AndroidNotificationCategory.status,
             ),
+            iOS: DarwinNotificationDetails(),
           ),
           payload: jsonEncode(room.toJson()),
         ),
@@ -105,6 +152,7 @@ void liveNotificationCallbackDispatcher() {
               icon: 'ic_live_notification',
               autoCancel: true,
             ),
+            iOS: DarwinNotificationDetails(),
           ),
           payload: liveReminderSummaryPayload,
         ),

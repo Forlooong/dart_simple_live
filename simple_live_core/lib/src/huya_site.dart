@@ -130,66 +130,34 @@ class HuyaSite extends LiveSite {
   }
 
   @override
-  Future<List<LivePlayQuality>> getPlayQualites(
-      {required LiveRoomDetail detail}) {
-    List<LivePlayQuality> qualities = <LivePlayQuality>[];
-    var urlData = detail.data as HuyaUrlDataModel;
-    if (urlData.bitRates.isEmpty) {
-      urlData.bitRates = [
-        HuyaBitRateModel(
-          name: "原画",
-          bitRate: 0,
-        ),
-        HuyaBitRateModel(name: "高清", bitRate: 2000),
-      ];
+  Future<List<LivePlayQuality>> getPlayQualites({
+    required LiveRoomDetail detail,
+  }) async {
+    final data = detail.data;
+    if (data is! HuyaUrlDataModel) invalidPlayback(id);
+    if (data.lines.isEmpty) {
+      throw CoreError(
+        '没有可用播放线路',
+        kind: CoreErrorKind.noPlayableSource,
+        site: id,
+      );
     }
-    // if (urlData.lines.isEmpty) {
-    //   urlData.lines = [
-    //     HuyaLineModel(line: "tx.flv.huya.com", lineType: HuyaLineType.flv,),
-    //     HuyaLineModel(line: "bd.flv.huya.com", lineType: HuyaLineType.flv),
-    //     HuyaLineModel(line: "al.flv.huya.com", lineType: HuyaLineType.flv),
-    //     HuyaLineModel(line: "hw.flv.huya.com", lineType: HuyaLineType.flv),
-    //   ];
-    // }
-    //var url = getRealUrl(urlData.url);
-
-    for (var item in urlData.bitRates) {
-      // var urls = <String>[];
-      // for (var line in urlData.lines) {
-      //   var src = line.line;
-      //   src += "/${line.streamName}";
-      //   if (line.lineType == HuyaLineType.flv) {
-      //     //src = src.replaceAll(".m3u8", ".flv");
-      //     src += ".flv";
-      //   }
-      //   if (line.lineType == HuyaLineType.hls) {
-      //     src += ".m3u8";
-      //   }
-      //   var parms = processAnticode(
-      //     line.lineType == HuyaLineType.flv
-      //         ? line.flvAntiCode
-      //         : line.hlsAntiCode,
-      //     urlData.uid,
-      //     line.streamName,
-      //   );
-      //   src += "?$parms";
-      //   if (item.bitRate > 0) {
-      //     src += "&ratio=${item.bitRate}";
-      //   }
-      //   urls.add(src);
-      // }
-
-      qualities.add(LivePlayQuality(
-        id: item.bitRate.toString(),
-        data: {
-          "urls": urlData.lines,
-          "bitRate": item.bitRate,
-        },
-        quality: item.name,
-      ));
-    }
-
-    return Future.value(qualities);
+    final rates = data.bitRates.isEmpty
+        ? [
+            HuyaBitRateModel(name: '原画', bitRate: 0),
+            HuyaBitRateModel(name: '高清', bitRate: 2000),
+          ]
+        : data.bitRates;
+    final seen = <int>{};
+    return [
+      for (final item in rates)
+        if (seen.add(item.bitRate))
+          LivePlayQuality(
+            id: item.bitRate.toString(),
+            data: {'urls': data.lines, 'bitRate': item.bitRate},
+            quality: item.name,
+          ),
+    ];
   }
 
   // 每次访问播放虎牙都需要获取一次，不太合理，倾向于在客户端获取保存替换
@@ -217,23 +185,37 @@ class HuyaSite extends LiveSite {
       required LivePlayQuality quality}) async {
     final data = playbackMap(quality.data, id);
     final lines = playbackList(data['urls'], id);
-    if (data['bitRate'] is! int || lines.any((line) => line is! HuyaLineModel)) {
-      invalidPlayback(id);
-    }
-    final ls = await collectPlaybackUrls<HuyaLineModel>(
-      lines.cast<HuyaLineModel>(), (line) => getPlayUrl(line, data['bitRate']), id);
-    // 最新UA需要额外验证，此方法暂时弃用
-    // var ua = await getHuYaUA();
-    return LivePlayUrl(
-      urls: ls,
-      headers: {"user-agent": HYSDK_UA},
-    );
+    final rate = data['bitRate'];
+    if (rate is! int) invalidPlayback(id);
+    // The token endpoint only receives the stream name. A CDN may change
+    // while the stream name stays the same. Never reuse across selections.
+    final tokens = <String, Future<String>>{};
+    final candidates = lines
+        .whereType<HuyaLineModel>()
+        .where(
+          (line) =>
+              line.streamName.isNotEmpty && validPlaybackUrl(line.line) != null,
+        )
+        .toList();
+    if (lines.isNotEmpty && candidates.isEmpty) invalidPlayback(id);
+    final ls = await collectPlaybackUrls<HuyaLineModel>(candidates, (
+      line,
+    ) async {
+      final token = await tokens.putIfAbsent(
+        line.streamName,
+        () => getCndTokenInfoEx(line.streamName),
+      );
+      return _buildPlayUrl(line, rate, token);
+    }, id);
+    return LivePlayUrl(urls: ls, headers: {"user-agent": HYSDK_UA});
   }
 
-  Future<String> getPlayUrl(HuyaLineModel line, int bitRate) async {
-    var antiCode = await getCndTokenInfoEx(line.streamName);
-    antiCode = buildAntiCode(line.streamName, line.presenterUid, antiCode);
-    var url = '${line.line}/${line.streamName}.flv?${antiCode}&codec=264';
+  Future<String> getPlayUrl(HuyaLineModel line, int bitRate) async =>
+      _buildPlayUrl(line, bitRate, await getCndTokenInfoEx(line.streamName));
+
+  String _buildPlayUrl(HuyaLineModel line, int bitRate, String token) {
+    final antiCode = buildAntiCode(line.streamName, line.presenterUid, token);
+    var url = '${line.line}/${line.streamName}.flv?$antiCode&codec=264';
     if (bitRate > 0) {
       url += "&ratio=$bitRate";
     }
@@ -356,74 +338,96 @@ class HuyaSite extends LiveSite {
   @override
   Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
     var roomInfo = await _getRoomInfo(roomId);
-    var tLiveInfo = roomInfo["roomInfo"]["tLiveInfo"];
-    var tProfileInfo = roomInfo["roomInfo"]["tProfileInfo"];
-
-    var title = tLiveInfo["sIntroduction"]?.toString() ?? "";
-    if (title.isEmpty) {
-      title = tLiveInfo["sRoomName"]?.toString() ?? "";
+    final live = LiveStatusParser.huya(roomInfo);
+    final room = playbackMap(roomInfo['roomInfo'], id);
+    final tLiveInfo = playbackMap(room['tLiveInfo'] ?? const {}, id);
+    final tProfileInfo = optionalPlaybackMap(room['tProfileInfo']);
+    var title = tLiveInfo['sIntroduction']?.toString() ?? '';
+    if (title.isEmpty) title = tLiveInfo['sRoomName']?.toString() ?? '';
+    final huyaLines = <HuyaLineModel>[];
+    final huyaBiterates = <HuyaBitRateModel>[];
+    final stream = playbackMap(tLiveInfo['tLiveStreamInfo'] ?? const {}, id);
+    final lines = optionalPlaybackMap(stream['vStreamInfo'])['value'];
+    final streams = lines is List ? lines.whereType<Map>() : const <Map>[];
+    final metadata = [...streams, tLiveInfo, roomInfo];
+    // Only the current room's stream metadata is authoritative. Searching
+    // the entire HTML can accidentally pick up a recommendation or replay.
+    int channelId(String field, String legacy) {
+      for (final source in metadata) {
+        final value = int.tryParse(source[field]?.toString() ?? '');
+        if (value != null && value > 0) return value;
+      }
+      return int.tryParse(roomInfo[legacy]?.toString() ?? '') ?? 0;
     }
-    var huyaLines = <HuyaLineModel>[];
-    var huyaBiterates = <HuyaBitRateModel>[];
-    //读取可用线路
-    var lines = tLiveInfo["tLiveStreamInfo"]["vStreamInfo"]["value"];
-    for (var item in lines) {
-      if ((item["sFlvUrl"]?.toString() ?? "").isNotEmpty) {
-        huyaLines.add(HuyaLineModel(
-          line: item["sFlvUrl"].toString(),
+
+    final topSid = channelId('lChannelId', 'topSid');
+    final subSid = channelId('lSubChannelId', 'subSid');
+    final presenter = channelId('lPresenterUid', 'presenterUid');
+    for (final item in streams) {
+      final url = validPlaybackUrl(item['sFlvUrl']);
+      final name = item['sStreamName'];
+      if (url == null || name is! String || name.isEmpty) continue;
+      huyaLines.add(
+        HuyaLineModel(
+          line: url,
           lineType: HuyaLineType.flv,
-          flvAntiCode: item["sFlvAntiCode"].toString(),
-          hlsAntiCode: item["sHlsAntiCode"].toString(),
-          streamName: item["sStreamName"].toString(),
-          cdnType: item["sCdnType"].toString(),
-          presenterUid: roomInfo["topSid"]??0,
-        ));
+          flvAntiCode: item['sFlvAntiCode']?.toString() ?? '',
+          hlsAntiCode: item['sHlsAntiCode']?.toString() ?? '',
+          streamName: name,
+          cdnType: item['sCdnType']?.toString() ?? '',
+          presenterUid: topSid,
+        ),
+      );
+    }
+    final rates = optionalPlaybackMap(stream['vBitRateInfo'])['value'];
+    if (rates is List) {
+      for (final item in rates.whereType<Map>()) {
+        final name = item['sDisplayName'];
+        final rate = item['iBitRate'];
+        if (name is! String || name.contains('HDR') || rate is! int) continue;
+        huyaBiterates.add(HuyaBitRateModel(bitRate: rate, name: name));
       }
     }
 
-    //清晰度
-    var biterates = tLiveInfo["tLiveStreamInfo"]["vBitRateInfo"]["value"];
-    for (var item in biterates) {
-      var name = item["sDisplayName"].toString();
-      if (name.contains("HDR")) {
-        continue;
-      }
-      huyaBiterates.add(HuyaBitRateModel(
-        bitRate: item["iBitRate"],
-        name: name,
-      ));
-    }
-
-    var topSid = roomInfo["topSid"];
-    var subSid = roomInfo["subSid"];
-
+    final profile = optionalPlaybackMap(roomInfo['profileInfo']);
     return LiveRoomDetail(
-      cover: tLiveInfo["sScreenshot"].toString(),
-      online: tLiveInfo["lTotalCount"],
-      roomId: tLiveInfo["lProfileRoom"].toString(),
+      cover: tLiveInfo["sScreenshot"]?.toString() ?? '',
+      online: int.tryParse(tLiveInfo['lTotalCount'].toString()) ?? 0,
+      roomId: tLiveInfo['lProfileRoom']?.toString() ?? roomId,
       title: title,
-      userName: tProfileInfo["sNick"].toString(),
-      userAvatar: tProfileInfo["sAvatar180"].toString(),
-      introduction: tLiveInfo["sIntroduction"].toString(),
-      notice: roomInfo["welcomeText"].toString(),
-      status: roomInfo["roomInfo"]["eLiveStatus"] == 2,
+      userName: tProfileInfo["sNick"]?.toString() ?? '',
+      userAvatar: tProfileInfo["sAvatar180"]?.toString() ?? '',
+      introduction: tLiveInfo["sIntroduction"]?.toString() ?? '',
+      notice: roomInfo["welcomeText"]?.toString() ?? '',
+      status: live,
+      showTime: live ? playbackStartSeconds(tLiveInfo['iStartTime']) : null,
       data: HuyaUrlDataModel(
-        url:
-            "https:${utf8.decode(base64.decode(roomInfo["roomProfile"]["liveLineUrl"].toString()))}",
+        url: _legacyLine(
+          optionalPlaybackMap(roomInfo['roomProfile'])['liveLineUrl'],
+        ),
         lines: huyaLines,
         bitRates: huyaBiterates,
         uid: getUid(t: 13, e: 10),
       ),
       danmakuData: HuyaDanmakuArgs(
-        ayyuid: tLiveInfo["lYyid"] ?? 0,
-        topSid: topSid ?? 0,
-        subSid: subSid ?? 0,
-        presenterUid: int.tryParse(
-          (roomInfo['profileInfo']?['uid'] ?? roomInfo['presenterUid']).toString(),
-        ) ?? 0,
+        ayyuid: int.tryParse(tLiveInfo['lYyid']?.toString() ?? '') ?? 0,
+        topSid: topSid,
+        subSid: subSid,
+        presenterUid:
+            int.tryParse(profile['uid']?.toString() ?? '') ?? presenter,
       ),
       url: "https://www.huya.com/$roomId",
     );
+  }
+
+  // Some offline rooms omit this legacy field. Active CDN lines are separate.
+  String _legacyLine(Object? encoded) {
+    if (encoded is! String || encoded.isEmpty) return '';
+    try {
+      return 'https:${utf8.decode(base64.decode(encoded))}';
+    } on FormatException {
+      return '';
+    }
   }
 
   Future<Map> _getRoomInfo(String roomId) async {
@@ -434,29 +438,26 @@ class HuyaSite extends LiveSite {
         "user-agent": kUserAgent,
       },
     );
-    var text = RegExp(
-            r"window\.HNF_GLOBAL_INIT.=.\{[\s\S]*?\}[\s\S]*?</script>",
-            multiLine: false)
-        .firstMatch(resultText)
-        ?.group(0);
-    var jsonText = text!
-        .replaceAll(RegExp(r"window\.HNF_GLOBAL_INIT.=."), '')
-        .replaceAll("</script>", "")
-        .replaceAllMapped(RegExp(r'function.*?\(.*?\).\{[\s\S]*?\}'), (match) {
-      return '""';
-    });
+    final state = RegExp(
+      r'window\.HNF_GLOBAL_INIT\s*=\s*(\{[\s\S]*?\})\s*;?\s*</script\s*>',
+      caseSensitive: false,
+    ).firstMatch(resultText)?.group(1);
+    if (state == null) invalidPlayback(id);
+    final Map jsonObj;
+    try {
+      jsonObj = playbackMap(
+        json.decode(
+          state.replaceAll(
+            RegExp(r'function\s*\([^)]*\)\s*\{[\s\S]*?\}'),
+            '""',
+          ),
+        ),
+        id,
+      );
+    } on FormatException {
+      invalidPlayback(id);
+    }
 
-    var jsonObj = json.decode(jsonText);
-    var topSid = int.tryParse(
-        RegExp(r'lChannelId":([0-9]+)').firstMatch(resultText)?.group(1) ??
-            "0");
-    var subSid = int.tryParse(
-        RegExp(r'lSubChannelId":([0-9]+)').firstMatch(resultText)?.group(1) ??
-            "0");
-    jsonObj["topSid"] = topSid;
-    jsonObj["subSid"] = subSid;
-    jsonObj['presenterUid'] =
-        RegExp(r'"lPresenterUid"\s*:\s*(\d+)').firstMatch(resultText)?.group(1);
     return jsonObj;
   }
 
@@ -550,8 +551,17 @@ class HuyaSite extends LiveSite {
   }
 
   @override
-  Future<LiveRoomStatus> getRoomStatusSnapshot({required String roomId}) async =>
-      LiveRoomStatus(live: await getLiveStatus(roomId: roomId));
+  Future<LiveRoomStatus> getRoomStatusSnapshot({required String roomId}) async {
+    final info = await _getRoomInfo(roomId);
+    final live = LiveStatusParser.huya(info);
+    final current = info['roomInfo']?['tLiveInfo'];
+    return LiveRoomStatus(
+      live: live,
+      showTime: live && current is Map
+          ? playbackStartSeconds(current['iStartTime'])
+          : null,
+    );
+  }
 
   /// 匿名登录获取uid
   Future<String> getAnonymousUid() async {

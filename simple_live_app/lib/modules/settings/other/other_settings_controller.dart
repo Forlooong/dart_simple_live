@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:simple_live_core/simple_live_core.dart'
-    show validateShieldRules;
+    show PlaybackOutput, validateShieldRules;
 import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -87,6 +87,14 @@ class OtherSettingsController extends BaseController {
 
   @override
   void onInit() {
+    final output = PlaybackOutput(Platform.operatingSystem);
+    videoOutputDrivers.removeWhere(
+      (driver, _) => !output.supportsVideo(driver),
+    );
+    audioOutputDrivers.removeWhere(
+      (driver, _) => !output.supportsAudio(driver),
+    );
+    hardwareDecoder.removeWhere((driver, _) => !output.supportsDecoder(driver));
     loadLogFiles();
     super.onInit();
   }

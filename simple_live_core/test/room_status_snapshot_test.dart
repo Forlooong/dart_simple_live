@@ -101,6 +101,21 @@ void main() {
     );
   }
 
+  test('Douyu start time failure does not discard a live status', () async {
+    respond = (request) {
+      if (request.uri.path == '/betard/123') {
+        return {
+          'room': {'show_status': 1, 'videoLoop': 0},
+        };
+      }
+      throw StateError('optional endpoint unavailable');
+    };
+    final result = await DouyuSite().getRoomStatusSnapshot(roomId: '123');
+    expect(result.live, isTrue);
+    expect(result.showTime, isNull);
+    expect(requests, ['/betard/123', '/swf_api/h5room/123']);
+  });
+
   test(
     'Huya status needs one HTML request and no playback credentials',
     () async {
@@ -199,6 +214,14 @@ void main() {
       };
 
       final site = DouyinSite();
+      final playback = await site.getPlaybackDetail(roomId: '123');
+      expect(requests, ['/webcast/room/web/enter/']);
+      final pending = playback.danmakuData as DouyinDanmakuArgs;
+      expect(pending.roomId, sessionId);
+      expect(pending.hasSession, isFalse);
+      expect(playback.showTime, isNull);
+      expect(await site.resolveLiveStartTime(playback), '1700000000');
+
       final detail = await site.getRoomDetail(roomId: '123');
       expect(detail.title, '直播间「测试」');
       expect(detail.showTime, '1700000000');

@@ -177,10 +177,16 @@ class BiliBiliSite extends LiveSite {
       qualitiesMap[item['qn']] = item['desc'];
     }
     for (final codec in _playbackCodecs(info)) {
-      final accepted = playbackList(codec['accept_qn'], id);
-      for (final qn in accepted) {
-        if (qn is! int) invalidPlayback(id);
-        qualities.add(LivePlayQuality(id: qn.toString(), quality: qualitiesMap[qn] ?? '未知清晰度', data: qn));
+      final accepted = codec['accept_qn'];
+      if (accepted is! List) continue;
+      for (final qn in accepted.whereType<int>().toSet()) {
+        qualities.add(
+          LivePlayQuality(
+            id: qn.toString(),
+            quality: qualitiesMap[qn] ?? '未知清晰度',
+            data: qn,
+          ),
+        );
       }
       if (qualities.isNotEmpty) break;
     }
@@ -207,15 +213,32 @@ class BiliBiliSite extends LiveSite {
       },
       header: await getHeader(),
     );
+    final unique = <String>{};
+    var malformed = false;
     for (final codec in _playbackCodecs(_playbackInfo(result))) {
       final baseUrl = codec['base_url'];
-      if (baseUrl is! String || baseUrl.isEmpty) invalidPlayback(id);
-      for (final value in playbackList(codec['url_info'], id)) {
-        final item = playbackMap(value, id);
-        if (item['host'] is! String || item['extra'] is! String) invalidPlayback(id);
-        urls.add(playbackUrl('${item["host"]}$baseUrl${item["extra"]}', id));
+      final hosts = codec['url_info'];
+      if (baseUrl is! String || !baseUrl.startsWith('/') || hosts is! List) {
+        malformed = true;
+        continue;
+      }
+      for (final item in hosts) {
+        if (item is! Map ||
+            item['host'] is! String ||
+            item['extra'] is! String) {
+          malformed = true;
+          continue;
+        }
+        final url = validPlaybackUrl('${item["host"]}$baseUrl${item["extra"]}');
+        if (url == null) {
+          malformed = true;
+          continue;
+        }
+        unique.add(url);
       }
     }
+    if (unique.isEmpty && malformed) invalidPlayback(id);
+    urls = unique.toList();
     if (urls.isEmpty) {
       throw CoreError('没有可用播放线路', kind: CoreErrorKind.noPlayableSource, site: id);
     }
@@ -249,13 +272,30 @@ class BiliBiliSite extends LiveSite {
   }
 
   Iterable<Map> _playbackCodecs(Map info) sync* {
-    for (final stream in playbackList(info['stream'], id)) {
-      for (final format in playbackList(playbackMap(stream, id)['format'], id)) {
-        for (final codec in playbackList(playbackMap(format, id)['codec'], id)) {
-          yield playbackMap(codec, id);
+    final streams = playbackList(info['stream'], id);
+    var malformed = false;
+    var yielded = false;
+    for (final stream in streams) {
+      if (stream is! Map || stream['format'] is! List) {
+        malformed = true;
+        continue;
+      }
+      for (final format in stream['format']) {
+        if (format is! Map || format['codec'] is! List) {
+          malformed = true;
+          continue;
+        }
+        for (final codec in format['codec']) {
+          if (codec is! Map) {
+            malformed = true;
+            continue;
+          }
+          yielded = true;
+          yield codec;
         }
       }
     }
+    if (malformed && !yielded) invalidPlayback(id);
   }
 
   @override
@@ -288,72 +328,88 @@ class BiliBiliSite extends LiveSite {
   }
 
   @override
-  Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
-    var roomInfo = await getRoomInfo(roomId: roomId);
-    var realRoomId = roomInfo["room_info"]["room_id"].toString();
+  Future<LiveRoomDetail> getRoomDetail({required String roomId}) =>
+      _roomDetail(roomId, includeChat: true);
 
-    const danmuInfoBaseUrl =
-        "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo";
-    var danmuInfoUrl = "$danmuInfoBaseUrl?id=$realRoomId";
-    var queryParams = await getWbiSign(danmuInfoUrl);
-    var roomDanmakuResult = await HttpClient.instance.getJson(
-      danmuInfoBaseUrl,
-      queryParameters: queryParams,
-      header: await getHeader(),
+  @override
+  Future<LiveRoomDetail> getPlaybackDetail({required String roomId}) =>
+      _roomDetail(roomId, includeChat: false);
+
+  Future<LiveRoomDetail> _roomDetail(
+    String roomId, {
+    required bool includeChat,
+  }) async {
+    final info = await getRoomInfo(roomId: roomId);
+    final room = playbackMap(info['room_info'], id);
+    final realId = int.tryParse(room['room_id'].toString());
+    if (realId == null || realId <= 0) invalidPlayback(id);
+    final live = LiveStatusParser.bilibili({'data': room});
+    final anchor = optionalPlaybackMap(
+      optionalPlaybackMap(info['anchor_info'])['base_info'],
     );
-    List<String> serverHosts = (roomDanmakuResult["data"]["host_list"] as List)
-        .map<String>((e) => e["host"].toString())
-        .toList();
-
-    //var buvid = await getBuvid();
-    // 从 roomInfo 中提取 live_start_time
-    String? liveStartTime =
-        roomInfo["room_info"]?["live_start_time"]?.toString();
-
-    // 计算开播时长并打印到控制台 (参考斗鱼的实现)
-    if (liveStartTime != null &&
-        liveStartTime.isNotEmpty &&
-        liveStartTime != "0") {
-      // 检查是否为0，0可能表示未开播或无此信息
+    final avatar = anchor['face']?.toString() ?? '';
+    BiliBiliDanmakuArgs? chat;
+    if (includeChat) {
       try {
-        int startTimeStamp = int.parse(liveStartTime);
-        int currentTimeStamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        int durationInSeconds = currentTimeStamp - startTimeStamp;
-
-        int hours = durationInSeconds ~/ 3600;
-        int minutes = (durationInSeconds % 3600) ~/ 60;
-        int seconds = durationInSeconds % 60;
-
-        String formattedDuration =
-            '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
-        print('Bilibili直播间 $roomId 开播时长: $formattedDuration');
-      } catch (e) {
-        print('计算 Bilibili 开播时长出错: $e');
+        chat = await _loadDanmakuArgs(realId);
+      } catch (error) {
+        RequestContext.current?.check();
+        if (error is CoreError && error.kind == CoreErrorKind.cancelled) {
+          rethrow;
+        }
+        // Legacy detail callers can still play when only chat is unavailable.
       }
     }
-
     return LiveRoomDetail(
-      roomId: realRoomId,
-      title: roomInfo["room_info"]["title"].toString(),
-      cover: roomInfo["room_info"]["cover"].toString(),
-      userName: roomInfo["anchor_info"]["base_info"]["uname"].toString(),
-      userAvatar: "${roomInfo["anchor_info"]["base_info"]["face"]}@100w.jpg",
-      online: asT<int?>(roomInfo["room_info"]["online"]) ?? 0,
-      status: (asT<int?>(roomInfo["room_info"]["live_status"]) ?? 0) == 1,
+      roomId: realId.toString(),
+      title: room['title']?.toString() ?? '',
+      cover: room['cover']?.toString() ?? '',
+      userName: anchor['uname']?.toString() ?? '',
+      userAvatar: avatar.isEmpty ? '' : '$avatar@100w.jpg',
+      online: int.tryParse(room['online']?.toString() ?? '') ?? 0,
+      status: live,
       url: "https://live.bilibili.com/$roomId",
-      introduction: roomInfo["room_info"]["description"].toString(),
+      introduction: room['description']?.toString() ?? '',
       notice: "",
-      danmakuData: BiliBiliDanmakuArgs(
-        roomId: int.tryParse(realRoomId) ?? 0,
-        uid: userId,
-        token: roomDanmakuResult["data"]["token"].toString(),
-        serverHost: serverHosts.isNotEmpty
-            ? serverHosts.first
-            : "broadcastlv.chat.bilibili.com",
-        buvid: buvid3,
-        cookie: cookie,
-      ),
-      showTime: liveStartTime, // 将 liveStartTime 赋值给 showTime 字段
+      danmakuData: chat,
+      showTime: live ? playbackStartSeconds(room['live_start_time']) : null,
+    );
+  }
+
+  @override
+  Future<BiliBiliDanmakuArgs> getDanmakuArgs(LiveRoomDetail detail) async {
+    final existing = detail.danmakuData;
+    if (existing is BiliBiliDanmakuArgs) return existing;
+    return _loadDanmakuArgs(int.parse(detail.roomId));
+  }
+
+  Future<BiliBiliDanmakuArgs> _loadDanmakuArgs(int realId) async {
+    const endpoint =
+        'https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo';
+    final result = await HttpClient.instance.getJson(
+      endpoint,
+      queryParameters: await getWbiSign('$endpoint?id=$realId'),
+      header: await getHeader(),
+    );
+    final data = playbackMap(result['data'], id);
+    final token = data['token'];
+    if (token is! String || token.isEmpty) invalidPlayback(id);
+    final hosts = data['host_list'];
+    final server = hosts is List
+        ? hosts
+              .whereType<Map>()
+              .map((e) => e['host'])
+              .whereType<String>()
+              .where((host) => host.isNotEmpty)
+              .firstOrNull
+        : null;
+    return BiliBiliDanmakuArgs(
+      roomId: realId,
+      uid: userId,
+      token: token,
+      serverHost: server ?? 'broadcastlv.chat.bilibili.com',
+      buvid: buvid3,
+      cookie: cookie,
     );
   }
 
@@ -366,7 +422,11 @@ class BiliBiliSite extends LiveSite {
       queryParameters: queryParams,
       header: await getHeader(),
     );
-    return result["data"];
+    final root = playbackMap(result, id);
+    final data = root.containsKey('code')
+        ? playbackData(root, id)
+        : playbackMap(root['data'], id);
+    return data.cast<String, dynamic>();
   }
 
   @override
@@ -467,7 +527,7 @@ class BiliBiliSite extends LiveSite {
     final live = LiveStatusParser.bilibili({'data': room});
     return LiveRoomStatus(
       live: live,
-      showTime: live ? room['live_start_time']?.toString() : null,
+      showTime: live ? playbackStartSeconds(room['live_start_time']) : null,
     );
   }
 
@@ -534,8 +594,9 @@ class BiliBiliSite extends LiveSite {
         RequestContext.current?.check();
         if (e is CoreError &&
             (e.kind == CoreErrorKind.rateLimited ||
-                e.kind == CoreErrorKind.authRequired))
+                e.kind == CoreErrorKind.authRequired)) {
           rethrow;
+        }
       }
       return {"b_3": "", "b_4": ""};
     }

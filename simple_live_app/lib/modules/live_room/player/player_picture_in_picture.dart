@@ -1,4 +1,4 @@
-import 'package:floating/floating.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 /// Both layouts use the same keyed video player. Mount only one layout at a
@@ -11,19 +11,16 @@ class PlayerPictureInPicture extends StatelessWidget {
     required this.playerBuilder,
   });
 
-  final Stream<PiPStatus> status;
+  final ValueListenable<bool> status;
   final Widget room;
   final WidgetBuilder playerBuilder;
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<PiPStatus>(
-      stream: status,
-      builder: (context, snapshot) {
-        return snapshot.data == PiPStatus.enabled
-            ? playerBuilder(context)
-            : room;
-      },
+    return ValueListenableBuilder<bool>(
+      valueListenable: status,
+      builder: (context, active, child) =>
+          active ? playerBuilder(context) : room,
     );
   }
 }

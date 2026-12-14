@@ -18,6 +18,7 @@ import 'package:simple_live_app/services/live_notifications/notification_store.d
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:workmanager/workmanager.dart';
 import 'package:workmanager_android/workmanager_android.dart';
+import 'package:workmanager_apple/workmanager_apple.dart';
 
 const _notificationChannel =
     MethodChannel('dexterous.com/flutter/local_notifications');
@@ -56,6 +57,8 @@ class _NativeEndpoints {
   bool permissionGranted = true;
   bool notificationsEnabled = true;
   bool rejectRegistrations = false;
+  bool scheduled = false;
+  bool ignoreSchedule = false;
   Completer<bool>? permissionReply;
   Completer<void>? permissionRequested;
   Completer<void>? nextCancellation;
@@ -69,6 +72,9 @@ class _NativeEndpoints {
           return true;
         case 'getNotificationAppLaunchDetails':
           return {'notificationLaunchedApp': false};
+        case 'checkPermissions':
+          return {'isEnabled': notificationsEnabled};
+        case 'requestPermissions':
         case 'requestNotificationsPermission':
           permissionRequested?.complete();
           permissionRequested = null;
@@ -82,31 +88,46 @@ class _NativeEndpoints {
           return null;
         default:
           throw MissingPluginException(
-              'Unexpected notification method: ${call.method}');
+            'Unexpected notification method: ${call.method}',
+          );
       }
     });
-    messenger.setMockDecodedMessageHandler<Object?>(_workChannel('initialize'),
-        (message) async {
-      initializations.add((message! as List).single as InitializeRequest);
-      return <Object?>[null];
-    });
     messenger.setMockDecodedMessageHandler<Object?>(
-        _workChannel('registerPeriodicTask'), (message) async {
-      registrations.add((message! as List).single as PeriodicTaskRequest);
-      if (rejectRegistrations) {
-        return <Object?>['schedule-failed', 'Unavailable', null];
-      }
-      nextRegistration?.complete();
-      nextRegistration = null;
-      return <Object?>[null];
-    });
+      _workChannel('initialize'),
+      (message) async {
+        initializations.add((message! as List).single as InitializeRequest);
+        return <Object?>[null];
+      },
+    );
     messenger.setMockDecodedMessageHandler<Object?>(
-        _workChannel('cancelByUniqueName'), (message) async {
-      cancelledTasks.add((message! as List).single as String);
-      nextCancellation?.complete();
-      nextCancellation = null;
-      return <Object?>[null];
-    });
+      _workChannel('registerPeriodicTask'),
+      (message) async {
+        registrations.add((message! as List).single as PeriodicTaskRequest);
+        if (rejectRegistrations) {
+          return <Object?>['schedule-failed', 'Unavailable', null];
+        }
+        scheduled = !ignoreSchedule;
+        nextRegistration?.complete();
+        nextRegistration = null;
+        return <Object?>[null];
+      },
+    );
+    messenger.setMockDecodedMessageHandler<Object?>(
+      _workChannel('isScheduledByUniqueName'),
+      (message) async {
+        return <Object?>[scheduled];
+      },
+    );
+    messenger.setMockDecodedMessageHandler<Object?>(
+      _workChannel('cancelByUniqueName'),
+      (message) async {
+        cancelledTasks.add((message! as List).single as String);
+        scheduled = false;
+        nextCancellation?.complete();
+        nextCancellation = null;
+        return <Object?>[null];
+      },
+    );
   }
 
   void clearActivity() {
@@ -120,7 +141,8 @@ class _NativeEndpoints {
     for (final method in [
       'initialize',
       'registerPeriodicTask',
-      'cancelByUniqueName'
+      'cancelByUniqueName',
+      'isScheduledByUniqueName',
     ]) {
       messenger.setMockDecodedMessageHandler<Object?>(
           _workChannel(method), null);
@@ -200,13 +222,69 @@ void main() {
       WorkmanagerAndroid.registerWith();
       native = _NativeEndpoints()..install();
       addTearDown(native.uninstall);
-      service = LiveNotificationService(androidSupported: true);
+      service = LiveNotificationService();
       addTearDown(service.onClose);
       snapshots = FileNotificationStore(
           Directory('${directory.path}/live_notifications'));
       await service.init();
       native.clearActivity();
     });
+
+    Future<LiveNotificationService> useIOS() async {
+      service.onClose();
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      IOSFlutterLocalNotificationsPlugin.registerWith();
+      WorkmanagerApple.registerWith();
+      final apple = LiveNotificationService();
+      addTearDown(apple.onClose);
+      await apple.init();
+      return apple;
+    }
+
+    test(
+      'iOS only requests permission on opt-in and maintains a single task',
+      () async {
+        final apple = await useIOS();
+        final options =
+            native.calls.singleWhere((c) => c.method == 'initialize').arguments
+                as Map;
+        expect(options['requestAlertPermission'], isFalse);
+        expect(options['requestBadgePermission'], isFalse);
+        expect(options['requestSoundPermission'], isFalse);
+        expect(
+          native.calls.where((c) => c.method == 'requestPermissions'),
+          isEmpty,
+        );
+        expect(await apple.toggle(room), isTrue);
+        final task = native.registrations.single;
+        expect(task.uniqueName, 'com.xycz.simple-live.selected-rooms');
+        expect(task.taskName, task.uniqueName);
+        expect(task.frequencySeconds, 900);
+        expect(
+          native.calls.where((c) => c.method == 'requestPermissions'),
+          hasLength(1),
+        );
+        expect(await apple.toggle(room), isFalse);
+        expect(native.cancelledTasks.last, task.uniqueName);
+        expect(native.scheduled, isFalse);
+      },
+    );
+
+    test(
+      'iOS denied notification or system scheduling rolls back the bell',
+      () async {
+        final apple = await useIOS();
+        native.notificationsEnabled = false;
+        await expectLater(apple.toggle(room), throwsA(isA<Exception>()));
+        expect(native.registrations, isEmpty);
+        native.notificationsEnabled = true;
+        native.ignoreSchedule = true;
+        await expectLater(apple.toggle(room), throwsA(isA<Exception>()));
+        expect(native.registrations, isNotEmpty);
+        expect(database.followBox.get(room.id)!.notifyLive, isFalse);
+        expect((await snapshots.readConfig()).rooms, isEmpty);
+      },
+    );
 
     for (final permissionGranted in [false, true]) {
       test(

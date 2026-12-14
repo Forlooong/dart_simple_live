@@ -51,20 +51,22 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
                     },
                   ),
                 ),
-                if (Platform.isAndroid) AppStyle.divider,
-                Obx(
-                  () => Visibility(
-                    visible: Platform.isAndroid,
-                    child: SettingsSwitch(
+                if (Platform.isAndroid) ...[
+                  AppStyle.divider,
+                  Obx(
+                    () => SettingsSwitch(
                       title: "兼容模式",
-                      subtitle: "若播放卡顿可尝试打开此选项",
-                      value: controller.playerCompatMode.value,
+                      subtitle: "使用安卓硬件解码，播放卡顿时可尝试开启",
+                      value:
+                          controller.playerCompatMode.value &&
+                          controller.hardwareDecode.value,
                       onChanged: (e) {
+                        if (e) controller.setHardwareDecode(true);
                         controller.setPlayerCompatMode(e);
                       },
                     ),
                   ),
-                ),
+                ],
                 // AppStyle.divider,
                 // Obx(
                 //   () => SettingsNumber(
@@ -142,19 +144,16 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
                   ),
                 ),
                 AppStyle.divider,
-                Obx(
-                  () => Visibility(
-                    visible: Platform.isAndroid,
-                    child: SettingsSwitch(
+                if (Platform.isAndroid) ...[
+                  Obx(
+                    () => SettingsSwitch(
                       title: "进入小窗隐藏弹幕",
                       value: controller.pipHideDanmu.value,
-                      onChanged: (e) {
-                        controller.setPIPHideDanmu(e);
-                      },
+                      onChanged: controller.setPIPHideDanmu,
                     ),
                   ),
-                ),
-                AppStyle.divider,
+                  AppStyle.divider,
+                ],
                 Obx(
                   () => SettingsSwitch(
                     title: "播放器中显示SC",

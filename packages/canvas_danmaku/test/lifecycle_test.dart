@@ -4,18 +4,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('mount and restore the overlay while visible without focus',
-      (tester) async {
+  testWidgets('mount and restore the overlay while visible without focus', (
+    tester,
+  ) async {
     late DanmakuController controller;
     final binding = tester.binding;
     binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    await tester.pumpWidget(MaterialApp(
-      home: DanmakuScreen(
-        option: DanmakuOption(),
-        createdController: (value) => controller = value,
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DanmakuScreen(
+          option: DanmakuOption(),
+          createdController: (value) => controller = value,
+        ),
       ),
-    ));
+    );
 
     controller.addDanmaku(DanmakuContentItem('visible'));
     await tester.pump();
@@ -42,8 +45,9 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('empty, hidden and disposed overlays schedule no work',
-      (tester) async {
+  testWidgets('empty, hidden and disposed overlays schedule no work', (
+    tester,
+  ) async {
     late DanmakuController controller;
     final key = GlobalKey();
     Widget view(bool enabled) => MaterialApp(

@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:simple_live_core/simple_live_core.dart' show PlaybackOutput;
 import 'package:auto_orientation_v2/auto_orientation_v2.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:floating/floating.dart';
+import 'package:simple_live_app/modules/live_room/player/live_picture_in_picture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -70,25 +71,27 @@ mixin PlayerMixin {
     await platform.setProperty('cache-on-disk', 'no');
   }
 
-  /// 视频控制器
   late final videoController = VideoController(
     player,
-    configuration: AppSettingsController.instance.customPlayerOutput.value
-        ? VideoControllerConfiguration(
-            vo: AppSettingsController.instance.videoOutputDriver.value,
-            hwdec: AppSettingsController.instance.videoHardwareDecoder.value,
-          )
-        : AppSettingsController.instance.playerCompatMode.value
-            ? const VideoControllerConfiguration(
-                vo: 'mediacodec_embed',
-                hwdec: 'mediacodec',
-              )
-            : VideoControllerConfiguration(
-                enableHardwareAcceleration:
-                    AppSettingsController.instance.hardwareDecode.value,
-                androidAttachSurfaceAfterVideoParameters: false,
-              ),
+    configuration: _videoConfiguration(),
   );
+
+  VideoControllerConfiguration _videoConfiguration() {
+    final settings = AppSettingsController.instance;
+    final custom = settings.customPlayerOutput.value;
+    final output = PlaybackOutput(Platform.operatingSystem).video(
+      hardwareDecode: settings.hardwareDecode.value,
+      compatibilityMode: settings.playerCompatMode.value,
+      driver: custom ? settings.videoOutputDriver.value : null,
+      decoder: custom ? settings.videoHardwareDecoder.value : null,
+    );
+    return VideoControllerConfiguration(
+      vo: output.vo,
+      hwdec: output.hwdec,
+      enableHardwareAcceleration: output.hardwareSurface,
+      androidAttachSurfaceAfterVideoParameters: output.vo == 'mediacodec_embed',
+    );
+  }
 }
 
 mixin PlayerStateMixin on PlayerMixin {
@@ -252,21 +255,20 @@ mixin PlayerDanmakuMixin on PlayerStateMixin {
 mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
   final DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
 
-  final pip = Floating();
-  late final pipStatus = pip.pipStatusStream;
-  StreamSubscription<PiPStatus>? _pipSubscription;
+  void requestPlayback(bool playing);
 
-  //final VolumeController volumeController = VolumeController();
+  late final pip = LivePictureInPicture(
+    onChanged: onPictureInPictureChanged,
+    onPlayback: requestPlayback,
+  );
 
   /// 初始化一些系统状态
   void initSystem() async {
     if (playerClosing) return;
     if (Platform.isAndroid || Platform.isIOS) {
       VolumeController.instance.showSystemUI = false;
+      unawaited(pip.attach());
     }
-
-    // 屏幕常亮
-    //WakelockPlus.enable();
 
     // 开始隐藏计时
     resetHideControlsTimer();
@@ -279,8 +281,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
 
   /// 释放一些系统状态
   Future resetSystem() async {
-    // PiP and player subscriptions are canceled synchronously by closePlayer.
-    //pip.dispose();
+    await WakelockPlus.disable().catchError((Object _) {});
     await SystemChrome.setEnabledSystemUIMode(
       SystemUiMode.edgeToEdge,
       overlays: SystemUiOverlay.values,
@@ -295,8 +296,6 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
         Log.logPrint(e);
       }
     }
-
-    await WakelockPlus.disable();
   }
 
   /// 进入全屏
@@ -416,16 +415,17 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     }
   }
 
-  Future saveScreenshot() async {
-    if (playerClosing) return;
+  bool _savingScreenshot = false;
+
+  Future<void> saveScreenshot() async {
+    if (playerClosing || _savingScreenshot) return;
+    _savingScreenshot = true;
     try {
       SmartDialog.showLoading(msg: "正在保存截图");
-      //检查相册权限,仅iOS需要
-      var permission = await Utils.checkPhotoPermission();
+      final permission = await Utils.checkPhotoPermission();
       if (playerClosing) return;
       if (!permission) {
-        SmartDialog.showToast("没有相册权限");
-        SmartDialog.dismiss(status: SmartStatus.loading);
+        SmartDialog.showToast("请在系统设置中允许保存图片");
         return;
       }
 
@@ -435,15 +435,16 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       });
       if (playerClosing) return;
       final imageData = screenshot;
-      if (imageData == null) {
-        SmartDialog.showToast("截图失败,数据为空");
-        SmartDialog.dismiss(status: SmartStatus.loading);
+      if (imageData == null || imageData.isEmpty) {
+        SmartDialog.showToast("未获取到直播画面");
         return;
       }
 
       if (Platform.isIOS || Platform.isAndroid) {
-        await ImageGallerySaverPlus.saveImage(imageData);
-        SmartDialog.showToast("已保存截图至相册");
+        final result = await ImageGallerySaverPlus.saveImage(imageData);
+        if (playerClosing) return;
+        final saved = result is Map && result['isSuccess'] == true;
+        SmartDialog.showToast(saved ? "已保存截图至相册" : "截图保存失败，请检查权限和存储空间");
       } else {
         //选择保存文件夹
         var path = await FilePicker.platform.saveFile(
@@ -451,67 +452,60 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
           type: FileType.image,
           fileName: "${DateTime.now().millisecondsSinceEpoch}.jpg",
         );
+        if (playerClosing) return;
         if (path == null) {
           SmartDialog.showToast("取消保存");
-          SmartDialog.dismiss(status: SmartStatus.loading);
           return;
         }
         var file = File(path);
         await file.writeAsBytes(imageData);
-        SmartDialog.showToast("已保存截图至${file.path}");
+        if (!playerClosing) SmartDialog.showToast("已保存截图至${file.path}");
       }
     } catch (e) {
-      Log.logPrint(e);
-      SmartDialog.showToast("截图失败");
+      Log.w("截图保存失败：${e.runtimeType}");
+      if (!playerClosing) SmartDialog.showToast("截图失败");
     } finally {
+      _savingScreenshot = false;
       SmartDialog.dismiss(status: SmartStatus.loading);
     }
   }
 
-  /// 开启小窗播放前弹幕状态
-  bool danmakuStateBeforePIP = false;
+  bool _hiddenByPiP = false;
 
-  Future enablePIP() async {
-    if (playerClosing) return;
-    if (!Platform.isAndroid) {
+  Future<void> enablePIP() async {
+    if (playerClosing || pip.startingOrActive) return;
+    final state = player.state;
+    if ((state.width ?? 0) <= 0 ||
+        (state.height ?? 0) <= 0 ||
+        state.completed) {
+      SmartDialog.showToast("请在直播画面加载后重试");
       return;
     }
-    final pipAvailable = await pip.isPipAvailable;
-    if (playerClosing) return;
-    if (!pipAvailable) {
-      SmartDialog.showToast("设备不支持小窗播放");
-      return;
+    final started = await pip.enter(
+      width: state.width!,
+      height: state.height!,
+      textureId: videoController.id.value,
+      playing: state.playing,
+    );
+    if (!started && !playerClosing) {
+      SmartDialog.showToast("无法进入画中画，请检查系统权限后重试");
     }
-    danmakuStateBeforePIP = showDanmakuState.value;
-    //关闭并清除弹幕
-    if (AppSettingsController.instance.pipHideDanmu.value &&
-        danmakuStateBeforePIP) {
-      showDanmakuState.value = false;
-    }
-    danmakuController?.clear();
-    //关闭控制器
-    showControlsState.value = false;
+  }
 
-    //监听事件
-    var width = player.state.width ?? 0;
-    var height = player.state.height ?? 0;
-    Rational ratio = const Rational.landscape();
-    if (height > width) {
-      ratio = const Rational.vertical();
-    } else {
-      ratio = const Rational.landscape();
-    }
-    await pip.enable(ImmediatePiP(aspectRatio: ratio));
-
+  void onPictureInPictureChanged(bool active) {
     if (playerClosing) return;
-    _pipSubscription ??= pipStatus.listen((event) {
-      if (playerClosing) return;
-      if (event == PiPStatus.disabled) {
-        danmakuController?.clear();
-        showDanmakuState.value = danmakuStateBeforePIP;
+    if (active) {
+      showControlsState.value = false;
+      if (Platform.isAndroid &&
+          AppSettingsController.instance.pipHideDanmu.value &&
+          showDanmakuState.value) {
+        _hiddenByPiP = true;
+        showDanmakuState.value = false;
       }
-      Log.w(event.toString());
-    });
+    } else if (_hiddenByPiP) {
+      _hiddenByPiP = false;
+      showDanmakuState.value = true;
+    }
   }
 }
 mixin PlayerGestureControlMixin
@@ -701,7 +695,7 @@ mixin PlayerGestureControlMixin
   }
 }
 
-class PlayerController extends BaseController
+abstract class PlayerController extends BaseController
     with
         PlayerMixin,
         PlayerStateMixin,
@@ -732,7 +726,6 @@ class PlayerController extends BaseController
   StreamSubscription? _completedSubscription;
   StreamSubscription? _widthSubscription;
   StreamSubscription? _heightSubscription;
-  StreamSubscription? _logSubscription;
   StreamSubscription? _playingSubscription;
   StreamSubscription<bool>? _bufferingSubscription;
   StreamSubscription<Duration>? _positionSubscription;
@@ -754,10 +747,9 @@ class PlayerController extends BaseController
     _playingSubscription = player.stream.playing.listen((event) {
       if (playerClosing) return;
       playbackDiagnostics.playing(event);
-      if (event) {
-        WakelockPlus.enable();
-        Log.d("Playing");
-      }
+      mediaPlaying(event);
+      pip.updatePlaying(event);
+      unawaited(WakelockPlus.toggle(enable: event).catchError((Object _) {}));
     });
 
     _bufferingSubscription = player.stream.buffering.listen((event) {
@@ -774,10 +766,6 @@ class PlayerController extends BaseController
       if (playerClosing) return;
       playbackDiagnostics.position(position);
       mediaPosition(position);
-    });
-    _logSubscription = player.stream.log.listen((event) {
-      if (playerClosing) return;
-      // Native messages may contain signed source URLs; keep them out of logs.
     });
     _widthSubscription = player.stream.width.listen((event) {
       if (playerClosing) return;
@@ -803,8 +791,6 @@ class PlayerController extends BaseController
       if (_completedSubscription != null) _completedSubscription!.cancel(),
       if (_widthSubscription != null) _widthSubscription!.cancel(),
       if (_heightSubscription != null) _heightSubscription!.cancel(),
-      if (_logSubscription != null) _logSubscription!.cancel(),
-      if (_pipSubscription != null) _pipSubscription!.cancel(),
       if (_playingSubscription != null) _playingSubscription!.cancel(),
       if (_bufferingSubscription != null) _bufferingSubscription!.cancel(),
       if (_positionSubscription != null) _positionSubscription!.cancel(),
@@ -812,12 +798,12 @@ class PlayerController extends BaseController
   }
 
   void mediaEnd() {
-    WakelockPlus.disable();
+    unawaited(WakelockPlus.disable().catchError((Object _) {}));
   }
 
-  void mediaError(String error) {
-    WakelockPlus.disable();
-  }
+  void mediaError(String error) {}
+
+  void mediaPlaying(bool playing) {}
 
   void mediaPosition(Duration position) {}
 
@@ -870,15 +856,6 @@ class PlayerController extends BaseController
             },
           ),
           ListTile(
-            title: const Text("Media"),
-            subtitle: Text(player.state.playlist.toString()),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(text: "Media\n${player.state.playlist}"),
-              );
-            },
-          ),
-          ListTile(
             title: const Text("AudioTrack"),
             subtitle: Text(player.state.track.audio.toString()),
             onTap: () {
@@ -892,7 +869,7 @@ class PlayerController extends BaseController
             subtitle: Text(player.state.track.video.toString()),
             onTap: () {
               Clipboard.setData(
-                ClipboardData(text: "VideoTrack\n${player.state.track.audio}"),
+                ClipboardData(text: "VideoTrack\n${player.state.track.video}"),
               );
             },
           ),
@@ -927,6 +904,7 @@ class PlayerController extends BaseController
   Future<void> closePlayer() {
     if (_closeFuture != null) return _closeFuture!;
     _playerCommands.stopAcceptingCommands();
+    pip.dispose();
     playbackDiagnostics.close();
     Log.w("播放器关闭");
     hidevolumeTimer?.cancel();

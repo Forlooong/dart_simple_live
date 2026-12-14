@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 class LivePlayQuality {
   /// 清晰度
   final String quality;
@@ -19,8 +17,7 @@ class LivePlayQuality {
     this.sort = 0,
   });
 
+  // Provider payloads can contain signed URLs, cookies and chat credentials.
   @override
-  String toString() {
-    return json.encode({"quality": quality, "data": data.toString()});
-  }
+  String toString() => 'LivePlayQuality(sort: $sort)';
 }

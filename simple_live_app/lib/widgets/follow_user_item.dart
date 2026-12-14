@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
@@ -124,13 +122,12 @@ class FollowUserItem extends StatelessWidget {
               width: 64,
               child: Center(child: Icon(Icons.play_arrow)),
             )
-          : (onRemove == null &&
-                    (!Platform.isAndroid || onToggleNotification == null)
+          : (onRemove == null && onToggleNotification == null
                 ? null
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (Platform.isAndroid && onToggleNotification != null)
+                      if (onToggleNotification != null)
                         IconButton(
                           tooltip: notificationBusy
                               ? '正在更新开播提醒'

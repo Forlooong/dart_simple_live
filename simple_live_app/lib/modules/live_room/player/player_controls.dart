@@ -24,11 +24,7 @@ Widget playerControls(VideoState videoState, LiveRoomController controller) {
     if (controller.fullScreenState.value) {
       return buildFullControls(videoState, controller);
     }
-    return buildControls(
-      videoState.context.orientation == Orientation.portrait,
-      videoState,
-      controller,
-    );
+    return buildControls(videoState, controller);
   });
   if (Platform.isAndroid || Platform.isIOS) return controls;
   return Focus(
@@ -51,9 +47,260 @@ Widget playerControls(VideoState videoState, LiveRoomController controller) {
   );
 }
 
+/// One control for inline and full-screen playback. Keep resume reachable
+/// when the controls auto-hide or iOS returns from a paused PiP session.
+class PlaybackToggle extends StatelessWidget {
+  const PlaybackToggle({super.key, required this.controller});
+
+  final LiveRoomController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: StreamBuilder<bool>(
+        stream: controller.player.stream.buffering,
+        initialData: controller.player.state.buffering,
+        builder: (_, snapshot) => Obx(() {
+          final paused = controller.manuallyPaused.value;
+          if (!paused && snapshot.data == true) {
+            return const IgnorePointer(child: CircularProgressIndicator());
+          }
+          if (controller.lockControlsState.value ||
+              !controller.liveStatus.value ||
+              controller.currentLineInfo.value.isEmpty ||
+              (!paused && !controller.showControlsState.value)) {
+            return const SizedBox.shrink();
+          }
+          return IconButton.filled(
+            tooltip: paused ? '继续播放' : '暂停播放',
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.black54,
+              foregroundColor: Colors.white,
+              minimumSize: const Size.square(48),
+            ),
+            icon: Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+            iconSize: 32,
+            onPressed: () => controller.requestPlayback(paused),
+          );
+        }),
+      ),
+    );
+  }
+}
+
+enum _BarAction { quality, line, danmaku, volume, window, refresh }
+
+/// Use the available video width, including split-screen and portrait streams.
+/// Small windows keep every action reachable without shrinking tap targets.
+class PlaybackToolbar extends StatelessWidget {
+  const PlaybackToolbar({
+    super.key,
+    required this.controller,
+    required this.fullScreen,
+  });
+
+  final LiveRoomController controller;
+  final bool fullScreen;
+
+  void _perform(_BarAction action, BuildContext anchor) {
+    if (controller.playerClosing || !anchor.mounted) return;
+    switch (action) {
+      case _BarAction.quality:
+        fullScreen
+            ? showQualitesInfo(controller)
+            : controller.showQualitySheet();
+      case _BarAction.line:
+        fullScreen ? showLinesInfo(controller) : controller.showPlayUrlsSheet();
+      case _BarAction.danmaku:
+        fullScreen
+            ? showDanmakuSettings(controller)
+            : controller.showDanmuSettingsSheet();
+      case _BarAction.volume:
+        controller.showVolumeSlider(anchor);
+      case _BarAction.window:
+        controller.enterSmallWindow();
+      case _BarAction.refresh:
+        controller.refreshRoom();
+    }
+  }
+
+  Widget _sourceButton(BuildContext context, _BarAction action, String label) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 108),
+      child: TextButton(
+        onPressed: label.isEmpty ? null : () => _perform(action, context),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white, fontSize: 15),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final desktop = switch (Theme.of(context).platform) {
+      TargetPlatform.iOS || TargetPlatform.android => false,
+      _ => true,
+    };
+    return LayoutBuilder(
+      builder: (context, size) {
+        final compact = size.maxWidth < (desktop ? 590 : 496);
+        final tiny = size.maxWidth < 240;
+        return IconTheme(
+          data: const IconThemeData(color: Colors.white, size: 24),
+          child: Row(
+            children: [
+              if (!tiny)
+                IconButton(
+                  tooltip: '重新加载直播',
+                  onPressed: controller.refreshRoom,
+                  icon: const Icon(Remix.refresh_line),
+                ),
+              Obx(() {
+                final visible = controller.showDanmakuState.value;
+                return IconButton(
+                  tooltip: visible ? '关闭弹幕' : '开启弹幕',
+                  onPressed: controller.showDanmakuState.toggle,
+                  icon: ImageIcon(
+                    AssetImage(
+                      visible
+                          ? 'assets/icons/icon_danmaku_close.png'
+                          : 'assets/icons/icon_danmaku_open.png',
+                    ),
+                  ),
+                );
+              }),
+              if (!compact)
+                IconButton(
+                  tooltip: '弹幕设置',
+                  onPressed: () => _perform(_BarAction.danmaku, context),
+                  icon: const ImageIcon(
+                    AssetImage('assets/icons/icon_danmaku_setting.png'),
+                  ),
+                ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: FittedBox(
+                    alignment: Alignment.centerLeft,
+                    fit: BoxFit.scaleDown,
+                    child: Obx(
+                      () => Text(
+                        controller.liveDuration.value,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (compact)
+                Builder(
+                  builder: (anchor) => PopupMenuButton<_BarAction>(
+                    tooltip: '更多播放选项',
+                    icon: const Icon(Icons.more_vert, color: Colors.white),
+                    onSelected: (action) => _perform(action, anchor),
+                    itemBuilder: (_) => [
+                      if (controller.currentQualityInfo.value.isNotEmpty)
+                        PopupMenuItem(
+                          value: _BarAction.quality,
+                          child: Text(
+                            '清晰度 · ${controller.currentQualityInfo.value}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      if (controller.currentLineInfo.value.isNotEmpty)
+                        PopupMenuItem(
+                          value: _BarAction.line,
+                          child: Text(
+                            '切换线路 · ${controller.currentLineInfo.value}',
+                          ),
+                        ),
+                      const PopupMenuItem(
+                        value: _BarAction.danmaku,
+                        child: Text('弹幕设置'),
+                      ),
+                      if (tiny)
+                        const PopupMenuItem(
+                          value: _BarAction.refresh,
+                          child: Text('重新加载直播'),
+                        ),
+                      if (desktop)
+                        const PopupMenuItem(
+                          value: _BarAction.volume,
+                          child: Text('音量'),
+                        ),
+                      if (desktop && !fullScreen)
+                        const PopupMenuItem(
+                          value: _BarAction.window,
+                          child: Text('小窗播放'),
+                        ),
+                    ],
+                  ),
+                )
+              else ...[
+                if (desktop)
+                  Builder(
+                    builder: (anchor) => IconButton(
+                      tooltip: '音量',
+                      onPressed: () => _perform(_BarAction.volume, anchor),
+                      icon: const Icon(Icons.volume_down),
+                    ),
+                  ),
+                Obx(
+                  () => _sourceButton(
+                    context,
+                    _BarAction.quality,
+                    controller.currentQualityInfo.value,
+                  ),
+                ),
+                Obx(
+                  () => _sourceButton(
+                    context,
+                    _BarAction.line,
+                    controller.currentLineInfo.value,
+                  ),
+                ),
+                if (desktop && !fullScreen)
+                  IconButton(
+                    tooltip: '小窗播放',
+                    onPressed: controller.enterSmallWindow,
+                    icon: const Icon(Icons.picture_in_picture),
+                  ),
+              ],
+              IconButton(
+                tooltip: fullScreen ? '退出全屏或小窗' : '全屏',
+                onPressed: () {
+                  if (!fullScreen) {
+                    controller.enterFullScreen();
+                  } else if (controller.smallWindowState.value) {
+                    controller.exitSmallWindow();
+                  } else {
+                    controller.exitFull();
+                  }
+                },
+                icon: Icon(
+                  fullScreen
+                      ? Remix.fullscreen_exit_fill
+                      : Remix.fullscreen_line,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 Widget buildFullControls(VideoState videoState, LiveRoomController controller) {
   var padding = MediaQuery.of(videoState.context).padding;
-  GlobalKey volumeButtonkey = GlobalKey();
   return DragToMoveArea(
     child: Stack(
       children: [
@@ -76,17 +323,6 @@ Widget buildFullControls(VideoState videoState, LiveRoomController controller) {
           ),
         ),
 
-        Center(
-          child: // 中间
-          StreamBuilder(
-            stream: videoState.widget.controller.player.stream.buffering,
-            initialData: videoState.widget.controller.player.state.buffering,
-            builder: (_, s) => Visibility(
-              visible: s.data ?? false,
-              child: const Center(child: CircularProgressIndicator()),
-            ),
-          ),
-        ),
         Positioned.fill(
           child: GestureDetector(
             onTap: controller.onTap,
@@ -122,6 +358,8 @@ Widget buildFullControls(VideoState videoState, LiveRoomController controller) {
             ),
           ),
         ),
+
+        PlaybackToggle(controller: controller),
 
         // 顶部
         Obx(
@@ -197,8 +435,10 @@ Widget buildFullControls(VideoState videoState, LiveRoomController controller) {
                       size: 24,
                     ),
                   ),
-                  Visibility(
-                    visible: Platform.isAndroid,
+                  ValueListenableBuilder<bool>(
+                    valueListenable: controller.pip.available,
+                    builder: (_, available, child) =>
+                        available ? child! : const SizedBox.shrink(),
                     child: IconButton(
                       tooltip: '进入画中画',
                       onPressed: () {
@@ -251,110 +491,7 @@ Widget buildFullControls(VideoState videoState, LiveRoomController controller) {
                 right: padding.right + 12,
                 bottom: padding.bottom,
               ),
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: '重新加载直播',
-                    onPressed: () {
-                      controller.refreshRoom();
-                    },
-                    icon: const Icon(Remix.refresh_line, color: Colors.white),
-                  ),
-                  IconButton(
-                    tooltip: controller.showDanmakuState.value
-                        ? '关闭弹幕'
-                        : '开启弹幕',
-                    onPressed: () => controller.showDanmakuState.toggle(),
-                    icon: ImageIcon(
-                      AssetImage(
-                        controller.showDanmakuState.value
-                            ? 'assets/icons/icon_danmaku_close.png'
-                            : 'assets/icons/icon_danmaku_open.png',
-                      ),
-                      size: 24,
-                      color: Colors.white,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '弹幕设置',
-                    onPressed: () {
-                      showDanmakuSettings(controller);
-                    },
-                    icon: const ImageIcon(
-                      AssetImage('assets/icons/icon_danmaku_setting.png'),
-                      size: 24,
-                      color: Colors.white,
-                    ),
-                  ),
-                  Obx(
-                    () => Padding(
-                      padding: const EdgeInsets.only(left: 8.0),
-                      child: Text(
-                        controller.liveDuration.value,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const Expanded(child: Center()),
-                  Visibility(
-                    visible: !Platform.isAndroid && !Platform.isIOS,
-                    child: IconButton(
-                      tooltip: '音量',
-                      key: volumeButtonkey,
-                      onPressed: () {
-                        controller.showVolumeSlider(
-                          volumeButtonkey.currentContext!,
-                        );
-                      },
-                      icon: const Icon(
-                        Icons.volume_down,
-                        size: 24,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      showQualitesInfo(controller);
-                    },
-                    child: Obx(
-                      () => Text(
-                        controller.currentQualityInfo.value,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      showLinesInfo(controller);
-                    },
-                    child: Text(
-                      controller.currentLineInfo.value,
-                      style: const TextStyle(color: Colors.white, fontSize: 15),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '退出全屏或小窗',
-                    onPressed: () {
-                      if (controller.smallWindowState.value) {
-                        controller.exitSmallWindow();
-                      } else {
-                        controller.exitFull();
-                      }
-                    },
-                    icon: const Icon(
-                      Remix.fullscreen_exit_fill,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
+              child: PlaybackToolbar(controller: controller, fullScreen: true),
             ),
           ),
         ),
@@ -433,17 +570,12 @@ Widget buildLockButton(LiveRoomController controller) {
   );
 }
 
-Widget buildControls(
-  bool isPortrait,
-  VideoState videoState,
-  LiveRoomController controller,
-) {
-  GlobalKey volumeButtonkey = GlobalKey();
+Widget buildControls(VideoState videoState, LiveRoomController controller) {
   return Stack(
     children: [
       Container(),
       buildDanmuView(videoState, controller),
-        _buildGiftOverlay(controller),
+      _buildGiftOverlay(controller),
 
       // 左下角SC显示
       Obx(
@@ -460,17 +592,6 @@ Widget buildControls(
         ),
       ),
 
-      // 中间
-      Center(
-        child: StreamBuilder(
-          stream: videoState.widget.controller.player.stream.buffering,
-          initialData: videoState.widget.controller.player.state.buffering,
-          builder: (_, s) => Visibility(
-            visible: s.data ?? false,
-            child: const Center(child: CircularProgressIndicator()),
-          ),
-        ),
-      ),
       Positioned.fill(
         child: GestureDetector(
           onTap: controller.onTap,
@@ -489,6 +610,7 @@ Widget buildControls(
           ),
         ),
       ),
+      PlaybackToggle(controller: controller),
       Obx(
         () => AnimatedPositioned(
           left: 0,
@@ -503,118 +625,7 @@ Widget buildControls(
                 colors: [Colors.transparent, Colors.black87],
               ),
             ),
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: '重新加载直播',
-                  onPressed: () {
-                    controller.refreshRoom();
-                  },
-                  icon: const Icon(Remix.refresh_line, color: Colors.white),
-                ),
-                IconButton(
-                  tooltip: controller.showDanmakuState.value ? '关闭弹幕' : '开启弹幕',
-                  onPressed: () => controller.showDanmakuState.toggle(),
-                  icon: ImageIcon(
-                    AssetImage(
-                      controller.showDanmakuState.value
-                          ? 'assets/icons/icon_danmaku_close.png'
-                          : 'assets/icons/icon_danmaku_open.png',
-                    ),
-                    size: 24,
-                    color: Colors.white,
-                  ),
-                ),
-                IconButton(
-                  tooltip: '弹幕设置',
-                  onPressed: () {
-                    controller.showDanmuSettingsSheet();
-                  },
-                  icon: const ImageIcon(
-                    AssetImage('assets/icons/icon_danmaku_setting.png'),
-                    size: 24,
-                    color: Colors.white,
-                  ),
-                ),
-                Obx(
-                  () => Padding(
-                    padding: const EdgeInsets.only(left: 8.0),
-                    child: Text(
-                      controller.liveDuration.value,
-                      style: const TextStyle(fontSize: 14, color: Colors.white),
-                    ),
-                  ),
-                ),
-                const Expanded(child: Center()),
-                Visibility(
-                  visible: !Platform.isAndroid && !Platform.isIOS,
-                  child: IconButton(
-                    tooltip: '音量',
-                    key: volumeButtonkey,
-                    onPressed: () {
-                      controller.showVolumeSlider(
-                        volumeButtonkey.currentContext!,
-                      );
-                    },
-                    icon: const Icon(
-                      Icons.volume_down,
-                      size: 24,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                Offstage(
-                  offstage: isPortrait,
-                  child: TextButton(
-                    onPressed: () {
-                      controller.showQualitySheet();
-                    },
-                    child: Obx(
-                      () => Text(
-                        controller.currentQualityInfo.value,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                Offstage(
-                  offstage: isPortrait,
-                  child: TextButton(
-                    onPressed: () {
-                      controller.showPlayUrlsSheet();
-                    },
-                    child: Text(
-                      controller.currentLineInfo.value,
-                      style: const TextStyle(color: Colors.white, fontSize: 15),
-                    ),
-                  ),
-                ),
-                Visibility(
-                  visible: !Platform.isAndroid && !Platform.isIOS,
-                  child: IconButton(
-                    tooltip: '小窗播放',
-                    onPressed: () {
-                      controller.enterSmallWindow();
-                    },
-                    icon: const Icon(
-                      Icons.picture_in_picture,
-                      color: Colors.white,
-                      size: 24,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: '全屏',
-                  onPressed: () {
-                    controller.enterFullScreen();
-                  },
-                  icon: const Icon(Remix.fullscreen_line, color: Colors.white),
-                ),
-              ],
-            ),
+            child: PlaybackToolbar(controller: controller, fullScreen: false),
           ),
         ),
       ),
@@ -705,46 +716,26 @@ void showLinesInfo(LiveRoomController controller) {
     controller.showPlayUrlsSheet();
     return;
   }
+  final selection = controller.playbackSelection;
+  if (selection == null) return;
   Utils.showRightDialog(
     title: "线路",
     useSystem: true,
     child: ListView.builder(
       padding: EdgeInsets.zero,
-      itemCount: controller.playUrls.length,
-      itemBuilder: (_, i) {
-        return ListTile(
-          selected: controller.currentLineIndex == i,
-          title: Text.rich(
-            TextSpan(
-              text: "线路${i + 1}",
-              children: [
-                WidgetSpan(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      borderRadius: AppStyle.radius4,
-                      border: Border.all(color: Colors.grey),
-                    ),
-                    padding: AppStyle.edgeInsetsH4,
-                    margin: AppStyle.edgeInsetsL8,
-                    child: Text(
-                      controller.playUrls[i].contains(".flv") ? "FLV" : "HLS",
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            style: const TextStyle(fontSize: 14),
-          ),
-          minLeadingWidth: 16,
-          onTap: () {
-            Utils.hideRightDialog();
-            //controller.currentLineIndex = i;
-            //controller.setPlayer();
-            controller.changePlayLine(i);
-          },
-        );
-      },
+      itemCount: selection.urls.length,
+      itemBuilder: (_, i) => ListTile(
+        selected: selection.line == i,
+        title: Text(
+          PlaybackSource.lineLabel(i, selection.urls[i]),
+          style: const TextStyle(fontSize: 14),
+        ),
+        minLeadingWidth: 16,
+        onTap: () {
+          Utils.hideRightDialog();
+          controller.chooseLine(selection, i);
+        },
+      ),
     ),
   );
 }
@@ -754,22 +745,23 @@ void showQualitesInfo(LiveRoomController controller) {
     controller.showQualitySheet();
     return;
   }
+  final selection = controller.playbackSelection;
+  if (selection == null) return;
   Utils.showRightDialog(
     title: "清晰度",
     useSystem: true,
     child: ListView.builder(
       padding: EdgeInsets.zero,
-      itemCount: controller.qualites.length,
+      itemCount: selection.qualities.length,
       itemBuilder: (_, i) {
-        var item = controller.qualites[i];
+        var item = selection.qualities[i];
         return ListTile(
-          selected: controller.currentQuality == i,
+          selected: selection.qualityIndex == i,
           title: Text(item.quality, style: const TextStyle(fontSize: 14)),
           minLeadingWidth: 16,
           onTap: () {
             Utils.hideRightDialog();
-            controller.currentQuality = i;
-            controller.getPlayUrl();
+            controller.chooseQuality(selection, i);
           },
         );
       },

@@ -15,7 +15,11 @@ class _Settings extends AppSettingsController {
   void onInit() {}
 }
 
-LiveRoomDetail _detail({bool live = true, String room = 'a', DouyinDanmakuArgs? chat}) => LiveRoomDetail(
+LiveRoomDetail _detail({
+  bool live = true,
+  String room = 'a',
+  DouyinDanmakuArgs? chat,
+}) => LiveRoomDetail(
   roomId: room,
   title: '',
   cover: '',
@@ -302,8 +306,13 @@ void main() {
   test(
     'TV keeps Douyu open when playback resumes and still recovers on EOF',
     () async {
-      room.rxSite.value =
-          Site(id: 'douyu', name: '', logo: '', index: 0, liveSite: site);
+      room.rxSite.value = Site(
+        id: 'douyu',
+        name: '',
+        logo: '',
+        index: 0,
+        liveSite: site,
+      );
       await room.getPlayUrl();
       native.state = native.state.copyWith(playing: true, buffering: true);
       room.mediaPosition(const Duration(seconds: 30));
@@ -337,6 +346,7 @@ void main() {
     expect(native.opens, hasLength(7));
     expect(site.details, 6);
     expect(room.failures, 1);
+    expect(native.stops, 1);
     expect(room.liveStatus.value, isTrue);
   });
 

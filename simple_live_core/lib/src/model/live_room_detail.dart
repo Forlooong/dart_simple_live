@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 class LiveRoomDetail {
   /// 房间ID
   final String roomId;
@@ -60,23 +58,7 @@ class LiveRoomDetail {
     this.showTime,
   });
 
+  // Provider payloads can contain signed URLs, cookies and chat credentials.
   @override
-  String toString() {
-    return json.encode({
-      "roomId": roomId,
-      "title": title,
-      "cover": cover,
-      "userName": userName,
-      "userAvatar": userAvatar,
-      "online": online,
-      "introduction": introduction,
-      "notice": notice,
-      "status": status,
-      "data": data.toString(),
-      "danmakuData": danmakuData.toString(),
-      "url": url,
-      "isRecord": isRecord,
-      "showTime": showTime,
-    });
-  }
+  String toString() => 'LiveRoomDetail(live: $status, record: $isRecord)';
 }

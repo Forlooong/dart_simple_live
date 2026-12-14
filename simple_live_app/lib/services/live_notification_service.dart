@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:get/get.dart';
@@ -22,12 +22,9 @@ import 'live_notifications/notification_store.dart';
 import 'live_notifications/notification_subscription.dart';
 
 class LiveNotificationService extends GetxService with WidgetsBindingObserver {
-  LiveNotificationService({bool? androidSupported})
-    : _androidSupported = androidSupported ?? Platform.isAndroid;
-
   static LiveNotificationService get instance => Get.find();
 
-  final bool _androidSupported;
+  final _apple = defaultTargetPlatform == TargetPlatform.iOS;
   final _notifications = FlutterLocalNotificationsPlugin();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   late FileNotificationStore _store;
@@ -44,7 +41,7 @@ class LiveNotificationService extends GetxService with WidgetsBindingObserver {
   }
 
   Future<void> init() async {
-    if (!_androidSupported || _initialized) return;
+    if (!supportsLiveReminders || _initialized) return;
     _store = await openNotificationStore();
     await _notifications.initialize(
       liveNotificationInitialization,
@@ -146,7 +143,23 @@ class LiveNotificationService extends GetxService with WidgetsBindingObserver {
         await _notifications.cancel(liveNotificationId(removed.id));
       }
       if (selected.isEmpty) {
-        await Workmanager().cancelByUniqueName(liveCheckUniqueName);
+        await Workmanager().cancelByUniqueName(
+          _apple ? appleLiveCheckTask : liveCheckUniqueName,
+        );
+      } else if (_apple) {
+        // workmanager_apple 0.9.1+2 exposes the pending-request check on
+        // the native host channel but not through the Dart platform facade.
+        // Resubmitting an existing task would postpone it on every follow edit.
+        final host = WorkmanagerHostApi();
+        if (await host.isScheduledByUniqueName(appleLiveCheckTask)) return;
+        await Workmanager().registerPeriodicTask(
+          appleLiveCheckTask,
+          appleLiveCheckTask,
+          frequency: const Duration(minutes: 15),
+        );
+        if (!await host.isScheduledByUniqueName(appleLiveCheckTask)) {
+          throw Exception('后台检查未获系统允许，请在设置中开启后台 App 刷新');
+        }
       } else {
         await Workmanager().registerPeriodicTask(
           liveCheckUniqueName,
@@ -161,7 +174,7 @@ class LiveNotificationService extends GetxService with WidgetsBindingObserver {
   }
 
   Future<bool> toggle(FollowUser item) async {
-    if (!_androidSupported) return false;
+    if (!supportsLiveReminders) return false;
     try {
       await init();
       final box = DBService.instance.followBox;
@@ -169,13 +182,7 @@ class LiveNotificationService extends GetxService with WidgetsBindingObserver {
       if (current == null) throw Exception('直播间已取消关注');
       final enabled = !current.notifyLive;
       if (enabled) {
-        final android = _notifications
-            .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin
-            >();
-        final granted = await android?.requestNotificationsPermission();
-        if (granted != true ||
-            await android?.areNotificationsEnabled() != true) {
+        if (!await liveNotificationsAllowed(_notifications, request: true)) {
           throw Exception('未获得通知权限，请在系统设置中允许 Simple Live 通知');
         }
       }

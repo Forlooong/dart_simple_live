@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'core_error.dart';
 import 'request_context.dart';
 
@@ -10,8 +12,22 @@ Never invalidPlayback(String site) => throw CoreError(
 Map playbackMap(dynamic value, String site) =>
     value is Map ? value : invalidPlayback(site);
 
+/// Some endpoints return an empty array for absent optional metadata.
+/// Required room, status and stream objects still need strict validation.
+Map optionalPlaybackMap(Object? value) => value is Map ? value : const {};
+
 List playbackList(dynamic value, String site) =>
     value is List ? value : invalidPlayback(site);
+
+/// Providers return Unix times in seconds or milliseconds. Missing and
+/// future values must not produce a bogus duration for a live broadcast.
+String? playbackStartSeconds(Object? value) {
+  final raw = int.tryParse(value?.toString().trim() ?? '');
+  if (raw == null || raw <= 0) return null;
+  final seconds = raw >= 100000000000 ? raw ~/ 1000 : raw;
+  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  return seconds <= now ? seconds.toString() : null;
+}
 
 Map playbackData(dynamic response, String site, {String codeKey = 'code'}) {
   final root = playbackMap(response, site);
@@ -31,17 +47,26 @@ Map playbackData(dynamic response, String site, {String codeKey = 'code'}) {
   return playbackMap(root['data'], site);
 }
 
-String playbackUrl(dynamic value, String site) {
-  if (value is! String) invalidPlayback(site);
+String? validPlaybackUrl(Object? value) {
+  if (value is! String ||
+      value.isEmpty ||
+      value.contains(RegExp(r'[\x00-\x20\x7f\\]'))) {
+    return null;
+  }
   final uri = Uri.tryParse(value);
   if (uri == null ||
       !['https', 'http'].contains(uri.scheme) ||
       uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty) {
-    invalidPlayback(site);
+      uri.userInfo.isNotEmpty ||
+      (uri.hasPort && (uri.port <= 0 || uri.port > 65535))) {
+    return null;
   }
+  // Retain the exact signed query and escaping supplied by the provider.
   return value;
 }
+
+String playbackUrl(dynamic value, String site) =>
+    validPlaybackUrl(value) ?? invalidPlayback(site);
 
 /// Limit provider pressure, retain server ordering, and keep usable candidates
 /// when another CDN fails. Cancellation still belongs to the whole attempt.
@@ -50,16 +75,32 @@ Future<List<String>> collectPlaybackUrls<T>(
   Future<String> Function(T) load,
   String site,
 ) async {
-  Future<List<String>> collect() async {
-    final results = List<String?>.filled(candidates.length, null);
-    final failures = <CoreError>[];
+  final parent = RequestContext.current;
+  final context = RequestContext.child();
+  final results = List<String?>.filled(candidates.length, null);
+  final failures = <CoreError>[];
+  Timer? grace;
+  var enough = false;
+  Future<void> collect() async {
     var next = 0;
     Future<void> worker() async {
       while (next < candidates.length) {
         RequestContext.current?.check();
         final index = next++;
         try {
-          results[index] = playbackUrl(await load(candidates[index]), site);
+          final value = await load(candidates[index]);
+          context.check();
+          results[index] = playbackUrl(value, site);
+          if (grace == null && candidates.length > 1) {
+            // Keep the provider's order but do not lose an already working
+            // line waiting for a backup to exhaust the whole request budget.
+            final left = parent?.remaining ?? context.remaining;
+            final wait = (left.inMilliseconds ~/ 2).clamp(1, 1500);
+            grace = Timer(Duration(milliseconds: wait), () {
+              enough = true;
+              context.cancel();
+            });
+          }
         } on CoreError catch (error) {
           if (error.kind == CoreErrorKind.cancelled) rethrow;
           failures.add(error);
@@ -77,20 +118,30 @@ Future<List<String>> collectPlaybackUrls<T>(
 
     await Future.wait(
       List.generate(candidates.length > 1 ? 2 : 1, (_) => worker()),
+      eagerError: true,
     );
-    final urls = results.whereType<String>().toSet().toList();
-    if (urls.isEmpty) {
-      throw CoreError(
-        '没有可用播放线路',
-        kind: CoreErrorKind.noPlayableSource,
-        site: site,
-        failures: List.unmodifiable(failures),
-      );
-    }
-    return urls;
   }
 
-  return RequestContext.current == null
-      ? RequestContext().run(collect)
-      : collect();
+  try {
+    await context.run(collect);
+  } on CoreError catch (error) {
+    if (!enough || error.kind != CoreErrorKind.cancelled) rethrow;
+  } finally {
+    grace?.cancel();
+  }
+  parent?.check();
+  final urls = results.whereType<String>().toSet().toList();
+  if (urls.isNotEmpty) return urls;
+  for (final kind in [CoreErrorKind.rateLimited, CoreErrorKind.authRequired]) {
+    if (failures.isNotEmpty &&
+        failures.every((failure) => failure.kind == kind)) {
+      throw failures.first;
+    }
+  }
+  throw CoreError(
+    '没有可用播放线路',
+    kind: CoreErrorKind.noPlayableSource,
+    site: site,
+    failures: List.unmodifiable(failures),
+  );
 }

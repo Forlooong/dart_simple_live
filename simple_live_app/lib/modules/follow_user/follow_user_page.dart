@@ -8,6 +8,7 @@ import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
+import 'package:simple_live_app/services/live_notifications/android_live_notifications.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/modules/follow_user/follow_user_controller.dart';
@@ -30,13 +31,13 @@ class FollowUserPage extends GetView<FollowUserController> {
       appBar: AppBar(
         title: const Text("关注用户"),
         actions: [
-          if (Platform.isAndroid)
+          if (supportsLiveReminders)
             IconButton(
               tooltip: '开播提醒中心',
               icon: const Icon(Icons.notifications_outlined),
               onPressed: () => Get.to<void>(() => const LiveReminderCenter()),
             ),
-          if (Platform.isAndroid)
+          if (supportsLiveReminders)
             IconButton(
               tooltip: '开播提醒说明',
               icon: const Icon(Icons.info_outline),
@@ -184,24 +185,27 @@ class FollowUserPage extends GetView<FollowUserController> {
                 return KeyedSubtree(
                   key: ValueKey(item.id),
                   child: Obx(
-                  () => FollowUserItem(
-                    item: item,
-                    notificationBusy:
-                        controller.notificationUpdates.contains(item.id),
-                    onToggleNotification: Platform.isAndroid
-                        ? () => controller.toggleNotification(item)
-                        : null,
-                    onRemove: () {
-                      controller.removeItem(item);
-                    },
-                    onTap: () {
-                      AppNavigator.toLiveRoomDetail(
-                          site: site, roomId: item.roomId);
-                    },
-                    onLongPress: () {
-                      setFollowTagDialog(item);
-                    },
-                  ),
+                    () => FollowUserItem(
+                      item: item,
+                      notificationBusy: controller.notificationUpdates.contains(
+                        item.id,
+                      ),
+                      onToggleNotification: supportsLiveReminders
+                          ? () => controller.toggleNotification(item)
+                          : null,
+                      onRemove: () {
+                        controller.removeItem(item);
+                      },
+                      onTap: () {
+                        AppNavigator.toLiveRoomDetail(
+                          site: site,
+                          roomId: item.roomId,
+                        );
+                      },
+                      onLongPress: () {
+                        setFollowTagDialog(item);
+                      },
+                    ),
                   ),
                 );
               },
@@ -221,13 +225,10 @@ class FollowUserPage extends GetView<FollowUserController> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                '点亮直播间旁的铃铛，只为选中的直播间提醒。\n\n'
-                '手机约每 15 分钟检查一次。锁屏、省电或系统限制可能延迟，'
-                '短暂开播也可能错过。首次检查只记录当前状态，不补发已在直播的提醒。\n\n'
-                '划掉应用后，是否继续检查由系统决定；强行停止后需重新打开应用。\n\n'
-                '三星手机建议将本应用移出“深度休眠应用”，并允许通知。\n\n'
-                '无需服务器或 Google 服务。',
+              Text(
+                '点亮直播间旁的铃铛即可开启提醒。首次检查只记录状态，之后从未开播变为直播中才会提醒。\n\n'
+                '${Platform.isIOS ? '请允许通知并开启后台 App 刷新。检查时间由 iOS 调度，强制退出后请重新打开应用。' : '系统约每 15 分钟检查一次。请允许通知和后台运行，强行停止后请重新打开应用。三星手机可将应用移出“深度休眠应用”。'}'
+                '\n\n省电或系统限制可能导致延迟，短暂开播可能错过。',
               ),
               const SizedBox(height: 12),
               FutureBuilder<List<String>>(

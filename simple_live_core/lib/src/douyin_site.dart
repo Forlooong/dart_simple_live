@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:simple_live_core/simple_live_core.dart';
-import 'package:simple_live_core/src/common/convert_helper.dart';
+import 'package:simple_live_core/src/common/playback_response.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/common/live_status_parser.dart';
 import 'package:simple_live_core/src/scripts/douyin_sign.dart';
@@ -72,10 +72,6 @@ class DouyinSite extends LiveSite {
     if (_cookie == value) return;
     _cookie = value;
     invalidateStatusCache();
-  }
-
-  void _logDebug(String msg) {
-    CoreLog.d("[Douyin] $msg");
   }
 
   final Map<String, dynamic> headers = const {
@@ -513,192 +509,176 @@ class DouyinSite extends LiveSite {
   }
 
   @override
-  Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
-    // 有两种roomId，一种是webRid，一种是roomId
-    // roomId是一次性的，用户每次重新开播都会生成一个新的roomId
-    // roomId一般长度为19位，例如：7376429659866598196
-    // webRid是固定的，用户每次开播都是同一个webRid
-    // webRid一般长度为11-12位，例如：416144012050
-    // 这里简单进行判断，如果roomId长度小于15，则认为是webRid
-    if (roomId.length <= 16) {
-      var webRid = roomId;
-      return await getRoomDetailByWebRid(webRid);
+  Future<LiveRoomDetail> getPlaybackDetail({required String roomId}) =>
+      roomId.length <= 16
+      ? getRoomDetailByWebRid(roomId, playback: true)
+      : getRoomDetailByRoomId(roomId, playback: true);
+
+  @override
+  Future<LiveRoomDetail> getRoomDetail({required String roomId}) =>
+      roomId.length <= 16
+      ? getRoomDetailByWebRid(roomId)
+      : getRoomDetailByRoomId(roomId);
+
+  Future<LiveRoomDetail> getRoomDetailByRoomId(
+    String roomId, {
+    bool playback = false,
+  }) async {
+    final response = await _getRoomDataByRoomId(roomId);
+    final room = playbackMap(playbackMap(response['data'], id)['room'], id);
+    final webRid = _stableSearchRoomId(_searchMap(room['owner'])?['web_rid']);
+    // A broadcast ID expires on restart. Resolve the anchor's stable ID.
+    if (LiveStatusParser.douyinStatusCode(room) == 4 && webRid.isNotEmpty) {
+      return getRoomDetailByWebRid(webRid, playback: playback);
     }
-
-    return await getRoomDetailByRoomId(roomId);
-  }
-
-  /// 通过roomId获取直播间信息
-  /// - [roomId] 直播间ID
-  /// - 返回直播间信息
-  Future<LiveRoomDetail> getRoomDetailByRoomId(String roomId) async {
-    // 读取房间信息
-    var roomData = await _getRoomDataByRoomId(roomId);
-
-    // 通过房间信息获取WebRid
-    var webRid = roomData["data"]["room"]["owner"]["web_rid"].toString();
-
-    var room = roomData["data"]["room"];
-    var owner = room["owner"];
-
-    var status = LiveStatusParser.douyinStatusCode(room);
-
-    // roomId是一次性的，用户每次重新开播都会生成一个新的roomId
-    // 所以如果roomId对应的直播间状态不是直播中，就通过webRid获取直播间信息
-    if (status == 4) {
-      var result = await getRoomDetailByWebRid(webRid);
-      return result;
-    }
-
-    var roomStatus = status == 2;
-    final chat = roomStatus ? await _getChatSession(webRid, roomId) : null;
-
-    return LiveRoomDetail(
-      roomId: webRid,
-      title: room["title"].toString(),
-      cover: roomStatus ? room["cover"]["url_list"][0].toString() : "",
-      userName: owner["nickname"].toString(),
-      userAvatar: owner["avatar_thumb"]["url_list"][0].toString(),
-      online: roomStatus
-          ? asT<int?>(room["room_view_stats"]["display_value"]) ?? 0
-          : 0,
-      status: roomStatus,
-      url: "https://live.douyin.com/$webRid",
-      introduction: owner["signature"].toString(),
-      notice: "",
-      showTime: roomStatus ? _startTime(room) : null,
-      danmakuData: chat,
-      data: room["stream_url"],
+    return _detail(
+      room,
+      webRid.isEmpty ? roomId : webRid,
+      broadcast: roomId,
+      playback: playback,
     );
   }
 
-  /// 通过WebRid获取直播间信息
-  /// - [webRid] 直播间RID
-  /// - 返回直播间信息
-  Future<LiveRoomDetail> getRoomDetailByWebRid(String webRid) async {
+  Future<LiveRoomDetail> getRoomDetailByWebRid(
+    String webRid, {
+    bool playback = false,
+  }) async {
     try {
-      var result = await _getRoomDetailByWebRidApi(webRid);
-      return result;
-    } catch (e) {
-      CoreLog.error(e);
+      return await _getRoomDetailByWebRidApi(webRid, playback);
+    } catch (error) {
+      _checkFallback(error);
+      return _getRoomDetailByWebRidHtml(webRid, playback);
     }
-    return await _getRoomDetailByWebRidHtml(webRid);
   }
 
-  /// 通过WebRid访问直播间API，从API中获取直播间信息
-  /// - [webRid] 直播间RID
-  /// - 返回直播间信息
-  Future<LiveRoomDetail> _getRoomDetailByWebRidApi(String webRid) async {
-    // 读取房间信息
-    var data = await _getRoomDataByApi(webRid);
+  static void _checkFallback(Object error) {
+    RequestContext.current?.check();
+    if (error is CoreError &&
+        (error.kind == CoreErrorKind.rateLimited ||
+            error.kind == CoreErrorKind.authRequired ||
+            error.kind == CoreErrorKind.cancelled)) {
+      throw error;
+    }
+  }
 
+  Future<LiveRoomDetail> _getRoomDetailByWebRidApi(
+    String webRid,
+    bool playback,
+  ) async {
+    final data = await _getRoomDataByApi(webRid);
     final rooms = data['data'];
     final account = _searchMap(data['user']);
     if (rooms is List &&
         rooms.isEmpty &&
-        account != null &&
-        _searchText(account['nickname']).isNotEmpty &&
-        _searchLiveStatus(account['live_status']) != true) {
-      // The room endpoint has confirmed the owner but returned no active room.
-      return LiveRoomDetail(
-        roomId: webRid,
-        title: '',
-        cover: '',
-        userName: _searchText(account['nickname']),
-        userAvatar: _searchImage(account['avatar_thumb']),
-        online: 0,
-        status: false,
-        url: 'https://live.douyin.com/$webRid',
-        introduction: _searchText(account['signature']),
+        _searchLiveStatus(account?['live_status']) == false) {
+      return _detail(
+        const {'status': 4},
+        webRid,
+        account: account,
+        playback: playback,
       );
     }
-    var roomData = data["data"][0];
-    var userData = data["user"];
-    final roomId = _searchText(roomData['id_str'] ?? roomData['id']);
-
-    var owner = roomData["owner"];
-
-    var roomStatus = LiveStatusParser.douyinStatusCode(roomData) == 2;
-
-    final (showTime, chat) = roomStatus
-        ? await (
-            _resolveStartTime(roomData, roomId),
-            _getChatSession(webRid, roomId),
-          ).wait
-        : (null, null);
-    return LiveRoomDetail(
-      roomId: webRid,
-      title: roomData["title"].toString(),
-      cover: roomStatus ? roomData["cover"]["url_list"][0].toString() : "",
-      userName: roomStatus
-          ? owner["nickname"].toString()
-          : userData["nickname"].toString(),
-      userAvatar: roomStatus
-          ? owner["avatar_thumb"]["url_list"][0].toString()
-          : userData["avatar_thumb"]["url_list"][0].toString(),
-      online: roomStatus
-          ? asT<int?>(roomData["room_view_stats"]["display_value"]) ?? 0
-          : 0,
-      status: roomStatus,
-      url: "https://live.douyin.com/$webRid",
-      introduction: owner?["signature"]?.toString() ?? "",
-      notice: "",
-      showTime: showTime,
-      danmakuData: chat,
-      data: roomStatus ? roomData["stream_url"] : {},
+    if (rooms is! List || rooms.isEmpty) invalidPlayback(id);
+    return _detail(
+      playbackMap(rooms.first, id),
+      webRid,
+      account: account,
+      playback: playback,
     );
   }
 
-  /// 通过WebRid访问直播间网页，从网页HTML中获取直播间信息
-  /// - [webRid] 直播间RID
-  /// - 返回直播间信息
-  Future<LiveRoomDetail> _getRoomDetailByWebRidHtml(String webRid) async {
-    final (roomData, sessionCookie) = await _getRoomDataByHtml(webRid);
-
-    var room = roomData["roomStore"]["roomInfo"]["room"];
-    final roomId = _searchText(room['id_str'] ?? room['id']);
-    var owner = room["owner"];
-    var anchor = roomData["roomStore"]["roomInfo"]["anchor"];
-    var roomStatus = LiveStatusParser.douyinStatusCode(room) == 2;
-
-    final showTime = roomStatus ? await _resolveStartTime(room, roomId) : null;
-
-    return LiveRoomDetail(
-      roomId: webRid,
-      title: room["title"].toString(),
-      cover: roomStatus ? room["cover"]["url_list"][0].toString() : "",
-      userName: roomStatus
-          ? owner["nickname"].toString()
-          : anchor["nickname"].toString(),
-      userAvatar: roomStatus
-          ? owner["avatar_thumb"]["url_list"][0].toString()
-          : anchor["avatar_thumb"]["url_list"][0].toString(),
-      online: roomStatus
-          ? asT<int?>(room["room_view_stats"]["display_value"]) ?? 0
-          : 0,
-      status: roomStatus,
-      url: "https://live.douyin.com/$webRid",
-      introduction: owner?["signature"]?.toString() ?? "",
-      notice: "",
-      showTime: showTime,
-      danmakuData: roomStatus
-          ? _chatArgs(webRid, roomId, roomData, sessionCookie)
-          : null,
-      data: roomStatus ? room["stream_url"] : {},
+  Future<LiveRoomDetail> _getRoomDetailByWebRidHtml(
+    String webRid,
+    bool playback,
+  ) async {
+    final (data, sessionCookie) = await _getRoomDataByHtml(webRid);
+    final info = playbackMap(_searchMap(data['roomStore'])?['roomInfo'], id);
+    return _detail(
+      playbackMap(info['room'], id),
+      webRid,
+      account: _searchMap(info['anchor']),
+      playback: playback,
+      page: data,
+      sessionCookie: sessionCookie,
     );
   }
 
-  static String? _startTime(Object? value) {
-    if (value is! Map) return null;
-    for (final field in ['start_time', 'live_start_time']) {
-      final raw = int.tryParse(_searchText(value[field]));
-      if (raw == null || raw <= 0) continue;
-      final seconds = raw >= 100000000000 ? raw ~/ 1000 : raw;
-      if (seconds <= DateTime.now().millisecondsSinceEpoch ~/ 1000) {
-        return seconds.toString();
-      }
+  // All three endpoints can omit optional metadata. A missing cover, avatar
+  // or chat ID must not prevent an otherwise valid stream from opening.
+  Future<LiveRoomDetail> _detail(
+    Map room,
+    String webRid, {
+    String? broadcast,
+    Map? account,
+    required bool playback,
+    Map? page,
+    String sessionCookie = '',
+  }) async {
+    final live = LiveStatusParser.douyinStatusCode(room) == 2;
+    final owner = _searchMap(room['owner']);
+    final primary = live ? owner : account;
+    final secondary = live ? account : owner;
+    String field(String name) {
+      final value = _searchText(primary?[name]);
+      return value.isNotEmpty ? value : _searchText(secondary?[name]);
     }
-    return null;
+
+    final avatar = _searchImage(primary?['avatar_thumb']);
+    final roomId = broadcast ?? _searchText(room['id_str'] ?? room['id']);
+    // Use the current HTML session when available. Otherwise the chat
+    // connection obtains its own session without delaying video startup.
+    final chat = !live || roomId.isEmpty
+        ? null
+        : page != null || playback
+        ? _chatArgs(webRid, roomId, page ?? const {}, sessionCookie)
+        : await _getChatSession(webRid, roomId);
+    final showTime = !live
+        ? null
+        : playback || broadcast != null
+        ? _startTime(room)
+        : await _resolveStartTime(room, roomId);
+    return LiveRoomDetail(
+      roomId: webRid,
+      title: _searchText(room['title']),
+      cover: live ? _searchImage(room['cover']) : '',
+      userName: field('nickname'),
+      userAvatar: avatar.isEmpty
+          ? _searchImage(secondary?['avatar_thumb'])
+          : avatar,
+      online: live ? _roomOnline(room).value : 0,
+      status: live,
+      showTime: showTime,
+      url: 'https://live.douyin.com/$webRid',
+      introduction: field('signature'),
+      notice: '',
+      danmakuData: chat,
+      data: live ? room['stream_url'] : const {},
+    );
+  }
+
+  static String? _startTime(Object? room) => room is! Map
+      ? null
+      : playbackStartSeconds(room['start_time']) ??
+            playbackStartSeconds(room['live_start_time']);
+
+  @override
+  Future<String?> resolveLiveStartTime(LiveRoomDetail detail) async {
+    if (!detail.status || detail.showTime != null) return detail.showTime;
+    final args = detail.danmakuData;
+    if (args is! DouyinDanmakuArgs ||
+        !RegExp(r'^\d{17,20}$').hasMatch(args.roomId)) {
+      return null;
+    }
+    // A web RID is permanent, whereas a reflow room ID belongs to one
+    // broadcast. Do not follow redirects to a more recent broadcast here.
+    final data = await _getRoomDataByRoomId(args.roomId);
+    final room = _searchMap(_searchMap(data['data'])?['room']);
+    if (room == null || LiveStatusParser.douyinStatusCode(room) != 2) {
+      return null;
+    }
+    final broadcast = _searchText(room['id_str'] ?? room['id']);
+    if (broadcast.isNotEmpty && broadcast != args.roomId) return null;
+    return _startTime(room);
   }
 
   Future<String?> _resolveStartTime(Map room, String roomId) async {
@@ -711,7 +691,7 @@ class DouyinSite extends LiveSite {
     // Reflow gives the start time for the exact broadcast, which is often
     // absent from web room metadata.
     final parent = RequestContext.current;
-    final context = RequestContext(timeout: const Duration(seconds: 4));
+    final context = RequestContext.child(timeout: const Duration(seconds: 4));
     try {
       final data = await context.run(() => _getRoomDataByRoomId(roomId));
       final resolved = _startTime(_searchMap(data['data'])?['room']);
@@ -733,7 +713,7 @@ class DouyinSite extends LiveSite {
     String roomId,
   ) async {
     final parent = RequestContext.current;
-    final context = RequestContext(timeout: const Duration(seconds: 4));
+    final context = RequestContext.child(timeout: const Duration(seconds: 4));
     try {
       final (html, sessionCookie) = await context.run(
         () => _getRoomPage(webRid),
@@ -863,11 +843,7 @@ class DouyinSite extends LiveSite {
       header: requestHeader,
     );
 
-    if (result is! Map) {
-      throw Exception("抖音接口返回格式异常");
-    }
-
-    return result["data"];
+    return playbackMap(playbackMap(result, id)['data'], id);
   }
 
   /// 通过roomId获取直播间信息
@@ -892,102 +868,111 @@ class DouyinSite extends LiveSite {
   Future<List<LivePlayQuality>> getPlayQualites({
     required LiveRoomDetail detail,
   }) async {
-    List<LivePlayQuality> qualities = [];
-
-    try {
-      var liveCoreData = detail.data["live_core_sdk_data"];
-
-      if (liveCoreData == null) {
-        return qualities;
+    final data = playbackMap(detail.data, id);
+    final sdk = _searchMap(data['live_core_sdk_data']);
+    final pull = _searchMap(sdk?['pull_data']);
+    final options = _searchMap(pull?['options'])?['qualities'];
+    Object? raw = pull?['stream_data'];
+    if (raw is String && raw.trimLeft().startsWith('{')) {
+      try {
+        raw = jsonDecode(raw);
+      } on FormatException {
+        // Older FLV and HLS maps can still contain valid streams.
+        raw = null;
       }
-
-      var pullData = liveCoreData["pull_data"];
-
-      if (pullData == null) {
-        return qualities;
-      }
-
-      var options = pullData["options"];
-
-      var qulityList = options?["qualities"];
-
-      var streamData = pullData["stream_data"]?.toString() ?? "";
-
-      if (!streamData.startsWith('{')) {
-        var flvList = (detail.data["flv_pull_url"] as Map).values
-            .cast<String>()
-            .toList();
-        var hlsList = (detail.data["hls_pull_url_map"] as Map).values
-            .cast<String>()
-            .toList();
-        for (var quality in qulityList) {
-          int level = quality["level"];
-          List<String> urls = [];
-          var flvIndex = flvList.length - level;
-          if (flvIndex >= 0 && flvIndex < flvList.length) {
-            urls.add(flvList[flvIndex]);
-          }
-          var hlsIndex = hlsList.length - level;
-          if (hlsIndex >= 0 && hlsIndex < hlsList.length) {
-            urls.add(hlsList[hlsIndex]);
-          }
-          var qualityItem = LivePlayQuality(
-            id:
-                quality['sdk_key'] is String &&
-                    (quality['sdk_key'] as String).isNotEmpty
-                ? quality['sdk_key'] as String
-                : null,
-            quality: quality["name"],
-            sort: level,
-            data: urls,
-          );
-          if (urls.isNotEmpty) {
-            qualities.add(qualityItem);
-          }
-        }
-      } else {
-        var qualityData = json.decode(streamData)["data"] as Map;
-
-        for (var quality in qulityList) {
-          List<String> urls = [];
-
-          var flvUrl = qualityData[quality["sdk_key"]]?["main"]?["flv"]
-              ?.toString();
-
-          if (flvUrl != null && flvUrl.isNotEmpty) {
-            urls.add(flvUrl);
-          }
-          var hlsUrl = qualityData[quality["sdk_key"]]?["main"]?["hls"]
-              ?.toString();
-
-          if (hlsUrl != null && hlsUrl.isNotEmpty) {
-            urls.add(hlsUrl);
-          }
-
-          var qualityItem = LivePlayQuality(
-            id:
-                quality['sdk_key'] is String &&
-                    (quality['sdk_key'] as String).isNotEmpty
-                ? quality['sdk_key'] as String
-                : null,
-            quality: quality["name"],
-            sort: quality["level"],
-            data: urls,
-          );
-          if (urls.isNotEmpty) {
-            qualities.add(qualityItem);
-          }
-        }
-      }
-    } catch (e, stackTrace) {
-      CoreLog.error(e);
-      CoreLog.error(stackTrace);
     }
-    // var qualityData = json.decode(
-    //     detail.data["live_core_sdk_data"]["pull_data"]["stream_data"])["data"];
+    final streams = _searchMap(_searchMap(raw)?['data']) ?? const {};
+    final flv = _searchMap(data['flv_pull_url']) ?? const {};
+    final hls = _searchMap(data['hls_pull_url_map']) ?? const {};
+    final qualities = <LivePlayQuality>[];
+    final seen = <String>{};
 
-    qualities.sort((a, b) => b.sort.compareTo(a.sort));
-    _logDebug("获取到的画质列表: ${qualities.map((q) => q.quality).toList()}");
+    void addQuality(
+      String key,
+      String label,
+      int level, {
+      bool positional = false,
+    }) {
+      if (seen.contains(key)) return;
+      final urls = <String>{};
+      void add(Object? value) {
+        final url = validPlaybackUrl(value);
+        if (url != null) urls.add(url);
+      }
+
+      final stream = _searchMap(streams[key]);
+      for (final kind in ['main', 'backup']) {
+        final group = _searchMap(stream?[kind]);
+        add(group?['flv']);
+        add(group?['hls']);
+      }
+      for (final legacy in [flv, hls]) {
+        if (legacy.containsKey(key)) {
+          add(legacy[key]);
+        } else if (positional && level > 0 && level <= legacy.length) {
+          // Legacy responses may use a different key namespace.
+          add(legacy.values.elementAt(legacy.length - level));
+        }
+      }
+      if (urls.isEmpty) return;
+      seen.add(key);
+      qualities.add(
+        LivePlayQuality(
+          id: key.isEmpty ? null : key,
+          quality: label.isNotEmpty ? label : key,
+          sort: level,
+          data: urls.toList(),
+        ),
+      );
+    }
+
+    if (options is List) {
+      final keys = options
+          .whereType<Map>()
+          .map((option) => _searchText(option['sdk_key']))
+          .toSet();
+      final positional = !keys.any(
+        (key) =>
+            streams.containsKey(key) ||
+            flv.containsKey(key) ||
+            hls.containsKey(key),
+      );
+      for (final option in options.whereType<Map>()) {
+        final key = _searchText(option['sdk_key']);
+        final level = int.tryParse(_searchText(option['level'])) ?? 0;
+        addQuality(
+          key,
+          _searchText(option['name']),
+          level,
+          positional: positional,
+        );
+      }
+    }
+    if (qualities.isEmpty) {
+      final keys = {
+        ...streams.keys,
+        ...flv.keys,
+        ...hls.keys,
+      }.whereType<String>();
+      for (final key in keys) {
+        if (key.isNotEmpty) addQuality(key, key, 0);
+      }
+      final single = validPlaybackUrl(data['hls_pull_url']);
+      if (qualities.isEmpty && single != null) {
+        qualities.add(
+          LivePlayQuality(id: 'hls', quality: '默认', data: [single]),
+        );
+      }
+    } else {
+      qualities.sort((a, b) => b.sort.compareTo(a.sort));
+    }
+    if (qualities.isEmpty) {
+      throw CoreError(
+        '没有可用播放线路',
+        kind: CoreErrorKind.noPlayableSource,
+        site: id,
+      );
+    }
     return qualities;
   }
 
@@ -996,8 +981,12 @@ class DouyinSite extends LiveSite {
     required LiveRoomDetail detail,
     required LivePlayQuality quality,
   }) async {
-    // 返回列表的副本，防止外部 clear() 影响原始数据
-    return LivePlayUrl(urls: List<String>.from(quality.data));
+    final urls = playbackList(
+      quality.data,
+      id,
+    ).map(validPlaybackUrl).whereType<String>().toSet().toList();
+    if (urls.isEmpty) invalidPlayback(id);
+    return LivePlayUrl(urls: urls);
   }
 
   @override
@@ -1468,7 +1457,15 @@ class DouyinSite extends LiveSite {
     }
     try {
       final data = await _getRoomDataByApi(webRid);
-      return await _webRoomStatus(data['data'][0]);
+      final rooms = data['data'];
+      if (rooms is List &&
+          rooms.isEmpty &&
+          _searchLiveStatus(_searchMap(data['user'])?['live_status']) ==
+              false) {
+        return const LiveRoomStatus(live: false);
+      }
+      if (rooms is! List || rooms.isEmpty) invalidPlayback(id);
+      return await _webRoomStatus(rooms.first);
     } catch (error) {
       RequestContext.current?.check();
       if (error is CoreError &&

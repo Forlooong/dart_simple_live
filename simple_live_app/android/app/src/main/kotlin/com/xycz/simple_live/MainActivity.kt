@@ -1,6 +1,9 @@
 package com.xycz.simple_live
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
+import android.util.Rational
 import android.content.pm.PackageManager
 import android.content.pm.PackageInfo
 import android.net.Uri
@@ -14,6 +17,38 @@ import java.io.File
 import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
+    private var pipChannel: MethodChannel? = null
+
+    private fun supportsPip(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun startPip(width: Int, height: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !supportsPip() ||
+            width <= 0 || height <= 0 || isFinishing || isDestroyed) return false
+        if (isInPictureInPictureMode) return true
+        // The system rejects ratios outside 1:2.39 ... 2.39:1.
+        val ratio = (width.toDouble() / height).coerceIn(1.0 / 2.38, 2.38)
+        return try {
+            enterPictureInPictureMode(PictureInPictureParams.Builder()
+                .setAspectRatio(Rational((ratio * 10000).toInt(), 10000))
+                .build())
+        } catch (_: RuntimeException) {
+            // The user may have disabled PiP since the capability check.
+            false
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(active: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(active, newConfig)
+        pipChannel?.invokeMethod("changed", active)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        pipChannel?.setMethodCallHandler(null)
+        pipChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     @Suppress("DEPRECATION")
     private fun certificate(info: PackageInfo): String {
         val signers = if (Build.VERSION.SDK_INT >= 28)
@@ -30,6 +65,20 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION")
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        pipChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "simple_live/pip")
+            .also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        "available" -> result.success(supportsPip())
+                        "enter" -> result.success(startPip(
+                            call.argument<Int>("width") ?: 0,
+                            call.argument<Int>("height") ?: 0
+                        ))
+                        "close" -> result.success(true) // Android owns the activity window.
+                        else -> result.notImplemented()
+                    }
+                }
+            }
         MethodChannel(engine.dartExecutor.binaryMessenger, "simple_live/update")
             .setMethodCallHandler { call, result ->
                 try {

@@ -124,93 +124,59 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Object? error;
   StackTrace? errorStack;
 
-  RequestContext? _sourceRequest;
-
-  RequestContext _newSourceRequest() {
-    _sourceRequest?.cancel();
-    return _sourceRequest = RequestContext();
-  }
-
-  Future<void> _requestSource(Future<void> Function() operation) async {
-    // The room -> qualities -> URLs chain shares one deadline and token.
-    if (RequestContext.current != null &&
-        identical(RequestContext.current, _sourceRequest)) {
-      await operation();
-      return;
-    }
-    if (playerClosing) return;
-    final request = _newSourceRequest();
-    try {
-      await request.run(operation);
-    } catch (error) {
-      if (!identical(request, _sourceRequest) ||
-          playerClosing ||
-          (error is CoreError && error.kind == CoreErrorKind.cancelled)) {
-        return;
-      }
-      errorMsg.value = '读取播放源失败，请刷新重试';
-      showPlaybackFailure();
-    }
-  }
-
   int _roomGeneration = 0;
-  int _playGeneration = 0;
-  bool _playlistReady = false;
-  int? _retryGeneration;
-  int _mediaGeneration = 0;
-  int? _failedMediaGeneration;
-  int? _pendingRetryMediaGeneration;
-  bool _recoveryExhausted = false;
-  int _consecutiveRecoveryAttempts = 0;
-  final _recoveryWindow = PlaybackRecoveryWindow();
-  Duration? _firstPlaybackPosition;
-  Duration? _lastPlaybackPosition;
-  Timer? _nativeErrorTimer;
+  int _loadId = 0;
   bool _playbackInBackground = false;
-  bool _pausedForBackground = false;
-
-  void _cancelPendingPlaybackError() {
-    _nativeErrorTimer?.cancel();
-    _nativeErrorTimer = null;
-  }
-
-  void _resetRecovery() {
-    _cancelPendingPlaybackError();
-    _failedMediaGeneration = null;
-    _pendingRetryMediaGeneration = null;
-    _recoveryExhausted = false;
-    _consecutiveRecoveryAttempts = 0;
-    mediaErrorRetryCount = 0;
-  }
+  bool _pausedByController = false;
+  final manuallyPaused = false.obs;
+  RequestContext? _chatRequest;
 
   bool _isCurrentRoom(int generation) =>
       !playerClosing && generation == _roomGeneration;
 
-  bool _isCurrentSource(int generation) =>
-      _isCurrentRoom(generation) &&
-      !(RequestContext.current?.isCancelled ?? false);
+  late final PlaybackSession _playback = PlaybackSession(
+    site: () => site.liveSite,
+    roomId: () => roomId,
+    closed: () => playerClosing,
+    qualityLevel: getQualityLevel,
+    diagnostics: playbackDiagnostics,
+    onRoom: _acceptRoom,
+    onSelection: _displaySelection,
+    open: initPlaylist,
+    stop: () {
+      final rev = _playback.revision;
+      return runPlayerCommand(() async {
+        if (_playback.current(rev)) await _stopPlayback();
+      });
+    },
+    onFailure: (message, {required initial}) {
+      errorMsg.value = message;
+      if (initial) {
+        error = message;
+        loadError.value = true;
+        return;
+      }
+      showPlaybackFailure();
+    },
+  );
 
-  bool _isCurrentPlayback(int room, int playback) =>
-      _isCurrentRoom(room) && playback == _playGeneration;
-
-  void _invalidatePlayback({bool cancelSource = true}) {
-    if (cancelSource) _sourceRequest?.cancel();
-    _playGeneration++;
-    _resetRecovery();
-    _recoveryWindow.reset();
-    _playlistReady = false;
-    playUrls.clear();
-    qualites.clear();
-    currentQuality = -1;
-    currentQualityInfo.value = "";
-    currentLineIndex = -1;
-    currentLineInfo.value = "";
-    mediaErrorRetryCount = 0;
+  void _displaySelection(PlaybackSource? source) {
+    currentQuality = source?.qualityIndex ?? -1;
+    currentQualityInfo.value = source?.quality.quality ?? '';
+    currentLineIndex = source?.line ?? -1;
+    currentLineInfo.value = source == null ? '' : '线路${currentLineIndex + 1}';
+    playHeaders = source?.headers;
+    qualites.value = [...?source?.qualities];
+    playUrls.value = [...?source?.urls];
+    errorMsg.value = '';
   }
+
+  int get mediaErrorRetryCount => _playback.lineAttempts;
 
   // 开播时长状态变量
   var liveDuration = "00:00:00".obs;
   Timer? _liveDurationTimer;
+  RequestContext? _durationRequest;
 
   @override
   void onInit() {
@@ -412,18 +378,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
     if (playerClosing || autoExitTimer != timer) return;
     autoExitTimer = null;
+    if (Platform.isIOS) {
+      // Stop the stream even if the confirmation dialog is still on top.
+      final closing = closePlayer();
+      Get.until((route) => route.isFirst);
+      await closing;
+      return;
+    }
     Log.i("定时关闭应用");
     exit(0);
   }
   // 弹窗逻辑
 
-  void refreshRoom() {
-    //messages.clear();
-    superChats.clear();
-    _stopDanmaku();
-
-    loadData();
-  }
+  void refreshRoom() => unawaited(loadData());
 
   /// 聊天栏始终滚动到底部
   void chatScrollToBottom() {
@@ -438,7 +405,13 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   void _stopDanmaku() {
     ++_danmakuGeneration;
-    unawaited(liveDanmaku.stop());
+    _chatRequest?.cancel();
+    _chatRequest = null;
+    unawaited(
+      liveDanmaku.stop().catchError((Object error) {
+        Log.w('弹幕关闭失败：${error.runtimeType}');
+      }),
+    );
   }
 
   /// 初始化弹幕接收事件
@@ -613,31 +586,51 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     addSysMsg("弹幕服务器连接正常");
   }
 
-  /// 加载直播间信息
-  Future<void> loadData() => _requestSource(_loadData);
-
-  Future<void> _loadData() async {
+  /// A failed refresh keeps the current video, room metadata and chat alive.
+  Future<void> loadData() async {
     if (playerClosing) return;
-    final generation = ++_roomGeneration;
-    _invalidateMessageBatch();
-    final requestedSite = site;
-    final requestedRoom = roomId;
-    _invalidatePlayback(cancelSource: false);
-    _liveDurationTimer?.cancel();
+    final load = ++_loadId;
+    loadError.value = false;
+    error = null;
+    errorStack = null;
+    addSysMsg("正在读取直播间信息");
     try {
       SmartDialog.showLoading(msg: "");
-      loadError.value = false;
-      error = null;
-      errorStack = null;
-      update();
-      addSysMsg("正在读取直播间信息");
-      final roomDetail = await playbackDiagnostics.measure(
-        PlaybackStage.room,
-        () => requestedSite.liveSite.getRoomDetail(roomId: requestedRoom),
-      );
-      if (!_isCurrentRoom(generation)) return;
-      detail.value = roomDetail;
+      await _playback.refresh();
+    } finally {
+      if (load == _loadId && !playerClosing) {
+        SmartDialog.dismiss(status: SmartStatus.loading);
+      }
+    }
+  }
 
+  Future<void> _acceptRoom(LiveRoomDetail room, bool recovery) async {
+    final previous = detail.value;
+    final generation = recovery ? _roomGeneration : ++_roomGeneration;
+    final oldChat = previous?.danmakuData;
+    final newChat = room.danmakuData;
+    final newBroadcast =
+        newChat is DouyinDanmakuArgs &&
+        newChat.roomId.isNotEmpty &&
+        (oldChat is! DouyinDanmakuArgs || oldChat.roomId != newChat.roomId);
+    final playable = room.status || room.isRecord;
+    final reconnect = !recovery || newBroadcast || !playable;
+    if (reconnect) {
+      if (previous != null) _stopDanmaku();
+      _invalidateMessageBatch();
+      superChats.clear();
+      danmakuController?.clear();
+    }
+    detail.value = room;
+    online.value = room.online;
+    liveStatus.value = playable;
+    if (!recovery ||
+        newBroadcast ||
+        room.showTime != previous?.showTime ||
+        room.status != previous?.status) {
+      startLiveDurationTimer();
+    }
+    if (!recovery) {
       if (site.id == Constant.kDouyin) {
         // 1.6.0之前收藏的WebRid
         // 1.6.0收藏的RoomID
@@ -691,93 +684,17 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         }
       }
 
-      getSuperChatMessage();
-
-      addHistory();
-      // 确认房间关注状态
-      followed.value = DBService.instance.getFollowExist("${site.id}_$roomId");
-      online.value = detail.value!.online;
-      liveStatus.value = detail.value!.status || detail.value!.isRecord;
-      if (detail.value!.isRecord) {
-        addSysMsg("当前主播未开播，正在轮播录像");
-      }
-      if (site.id != Constant.kDouyin || roomDetail.status) {
-        addSysMsg("开始连接弹幕服务器");
-        initDanmau();
-        unawaited(_startDanmaku(generation, roomDetail.danmakuData));
-      }
-      startLiveDurationTimer(); // 启动开播时长定时器
-
-      if (liveStatus.value) {
-        await getPlayQualites(generation);
-      } else {
-        // A manual refresh can confirm that the current stream is offline.
-        // Invalidating its URL state alone does not unload native playback.
-        await runPlayerCommand(() async {
-          if (_isCurrentRoom(generation)) await _stopPlayback();
-        });
-        if (!_isCurrentRoom(generation)) return;
-      }
-    } catch (e, stack) {
-      if (RequestContext.current?.isCancelled ?? false) return;
       if (!_isCurrentRoom(generation)) return;
-      Log.logPrint(e);
-      loadError.value = true;
-      error = e;
-      errorStack = stack;
-    } finally {
-      if (_isCurrentRoom(generation)) {
-        SmartDialog.dismiss(status: SmartStatus.loading);
-      }
+      getSuperChatMessage();
+      followed.value = DBService.instance.getFollowExist("${site.id}_$roomId");
+      addHistory();
+      if (room.isRecord) addSysMsg("当前主播未开播，正在轮播录像");
     }
-  }
-
-  Future<void> _startDanmaku(int generation, dynamic data) async {
-    final danmakuGeneration = _danmakuGeneration;
-    try {
-      await liveDanmaku.start(data);
-    } catch (error) {
-      if (_isCurrentRoom(generation) && danmakuGeneration == _danmakuGeneration) {
-        Log.logPrint(error);
-        addSysMsg('弹幕启动失败，请刷新直播间重试：$error');
-      }
-    }
-  }
-
-  /// 初始化播放器
-  Future<void> getPlayQualites([int? roomGeneration]) =>
-      _requestSource(() => _getPlayQualites(roomGeneration));
-
-  Future<void> _getPlayQualites(int? roomGeneration) async {
-    final generation = roomGeneration ?? _roomGeneration;
-    if (!_isCurrentSource(generation) || detail.value == null) return;
-    final requestedSite = site;
-    final requestedDetail = detail.value!;
-    qualites.clear();
-    currentQuality = -1;
-    try {
-      final qualities = await playbackDiagnostics.measure(
-        PlaybackStage.quality,
-        () => requestedSite.liveSite.getPlayQualites(detail: requestedDetail),
-      );
-      if (!_isCurrentSource(generation)) return;
-      if (qualities.isEmpty) {
-        SmartDialog.showToast("无法读取播放清晰度");
-        return;
-      }
-      final qualityLevel = await getQualityLevel();
-      if (!_isCurrentSource(generation)) return;
-      qualites.value = qualities;
-      currentQuality = qualityLevel == 2
-          ? 0
-          : qualityLevel == 0
-              ? qualities.length - 1
-              : qualities.length ~/ 2;
-      await getPlayUrl();
-    } catch (e) {
-      if (!_isCurrentSource(generation)) return;
-      Log.logPrint(e);
-      SmartDialog.showToast("无法读取播放清晰度");
+    if (reconnect &&
+        (room.status || (!recovery && site.id != Constant.kDouyin))) {
+      addSysMsg("开始连接弹幕服务器");
+      initDanmau();
+      unawaited(_startDanmaku(generation, room));
     }
   }
 
@@ -785,7 +702,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     var qualityLevel = AppSettingsController.instance.qualityLevel.value;
     try {
       var connectivityResult = await (Connectivity().checkConnectivity());
-      if (connectivityResult.first == ConnectivityResult.mobile) {
+      if (connectivityResult.contains(ConnectivityResult.mobile) &&
+          !connectivityResult.contains(ConnectivityResult.wifi) &&
+          !connectivityResult.contains(ConnectivityResult.ethernet)) {
         qualityLevel =
             AppSettingsController.instance.qualityLevelCellular.value;
       }
@@ -795,363 +714,99 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     return qualityLevel;
   }
 
-  Future<void> getPlayUrl() => _requestSource(_getPlayUrl);
-
-  Future<void> _getPlayUrl() async {
-    if (playerClosing ||
-        detail.value == null ||
-        currentQuality < 0 ||
-        currentQuality >= qualites.length) {
-      return;
-    }
-    final room = _roomGeneration;
-    final playback = ++_playGeneration;
-    _resetRecovery();
-    final requestedSite = site;
-    final requestedDetail = detail.value!;
-    final quality = qualites[currentQuality];
-    _playlistReady = false;
-    playUrls.clear();
-    currentQualityInfo.value = quality.quality;
-    currentLineInfo.value = "";
-    currentLineIndex = -1;
+  Future<void> _startDanmaku(int generation, LiveRoomDetail room) async {
+    final chatGeneration = _danmakuGeneration;
+    final chat = liveDanmaku;
+    final siteApi = site.liveSite;
+    _chatRequest?.cancel();
+    final request = _chatRequest = RequestContext();
+    bool current() =>
+        _isCurrentRoom(generation) &&
+        chatGeneration == _danmakuGeneration &&
+        identical(chat, liveDanmaku);
     try {
-      final playUrl = await playbackDiagnostics.measure(
-        PlaybackStage.urls,
-        () => requestedSite.liveSite.getPlayUrls(
-          detail: requestedDetail,
-          quality: quality,
-        ),
-      );
-      if (!_isCurrentPlayback(room, playback)) return;
-      if (playUrl.urls.isEmpty) {
-        SmartDialog.showToast("无法读取播放地址");
-        return;
+      final args = await request.run(() => siteApi.getDanmakuArgs(room));
+      if (current() && args != null) await chat.start(args);
+    } catch (error) {
+      if (current()) {
+        Log.w('弹幕启动失败：${error.runtimeType}');
+        addSysMsg('弹幕暂时不可用，请刷新直播间重试');
       }
-      playUrls.value = playUrl.urls;
-      playHeaders = playUrl.headers;
-      currentLineIndex = 0;
-      mediaErrorRetryCount = 0;
-      await initPlaylist();
-    } catch (e) {
-      if (!_isCurrentPlayback(room, playback)) return;
-      Log.logPrint(e);
-      errorMsg.value = "无法读取或打开播放地址";
-      SmartDialog.showToast(errorMsg.value);
-      if (_playlistReady) _confirmPlaybackError(errorMsg.value);
+    } finally {
+      if (identical(_chatRequest, request)) _chatRequest = null;
     }
   }
 
-  void changePlayLine(int index) {
-    if (playerClosing ||
-        !_playlistReady ||
-        index < 0 ||
-        index >= playUrls.length) {
-      return;
-    }
-    _sourceRequest?.cancel();
-    // Invalidate any delayed retry for the previous selection.
-    _playGeneration++;
-    _resetRecovery();
-    currentLineIndex = index;
-    mediaErrorRetryCount = 0;
-    setPlayer();
+  Future<void> getPlayQualites([int? generation]) async {
+    final room = detail.value;
+    if (room == null || !_isCurrentRoom(generation ?? _roomGeneration)) return;
+    await _playback.selectQuality(room);
   }
+
+  Future<void> getPlayUrl([int? index]) async {
+    final room = detail.value;
+    if (room == null || playerClosing) return;
+    await _playback.selectQuality(
+      room,
+      qualities: qualites.toList(),
+      index: index ?? currentQuality,
+    );
+  }
+
+  void changePlayLine(int index) => unawaited(_playback.selectLine(index));
 
   Future<void> initPlaylist() async {
-    final room = _roomGeneration;
-    final playback = _playGeneration;
-    if (!_isCurrentPlayback(room, playback) || playUrls.isEmpty) return;
-    currentLineInfo.value = "线路${currentLineIndex + 1}";
-    errorMsg.value = "";
-    final media = _mediaForLine(currentLineIndex);
+    final source = _playback.source;
+    final rev = _playback.revision;
+    if (source == null || !_playback.current(rev)) return;
+    final media = Media(
+      source.url(
+        forceHttps: AppSettingsController.instance.playerForceHttps.value,
+      ),
+      httpHeaders: source.headers,
+    );
     await runPlayerCommand(() async {
-      if (!_isCurrentPlayback(room, playback)) return;
+      if (!_playback.current(rev)) return;
       await initializePlayer();
-      if (!_isCurrentPlayback(room, playback)) return;
-      // A failure belongs to one native open, not to the whole room. An old
-      // error + EOF pair must not consume another attempt during URL refresh.
-      _mediaGeneration++;
-      _cancelPendingPlaybackError();
-      _failedMediaGeneration = null;
-      _firstPlaybackPosition = null;
-      _lastPlaybackPosition = null;
-      _playlistReady = true;
-      // CDN alternatives are not consecutive programmes. Keep libmpv from
-      // advancing to another line independently of application recovery.
-      // open() also avoids jump() -> play() -> seek(0) on an ended live FLV.
-      playbackDiagnostics.opened();
-      final play = !(_playbackInBackground &&
-          AppSettingsController.instance.playerAutoPause.value);
-      _pausedForBackground = false;
+      if (!_playback.current(rev)) return;
+      _playback.opening();
+      final play = !_shouldPause;
+      _pausedByController = false;
       await playbackDiagnostics.measure(
         PlaybackStage.open,
         () => player.open(media, play: play),
       );
-      _pausedForBackground = !play;
+      if (_playback.current(rev)) {
+        _pausedByController = !play;
+        _playback.playing(
+          play && (player.state.playing || player.state.buffering),
+        );
+        unawaited(_resolveLiveDuration());
+      }
     });
-  }
-
-  Media _mediaForLine(int index) {
-    final url = playUrls[index];
-    final finalUrl = AppSettingsController.instance.playerForceHttps.value
-        ? url.replaceFirst("http://", "https://")
-        : url;
-    return Media(finalUrl, httpHeaders: playHeaders);
-  }
-
-  Future<void> setPlayer() async {
-    final room = _roomGeneration;
-    final playback = _playGeneration;
-    final index = currentLineIndex;
-    if (!_playlistReady ||
-        !_isCurrentPlayback(room, playback) ||
-        index < 0 ||
-        index >= playUrls.length) {
-      return;
-    }
-    try {
-      await initPlaylist();
-    } catch (e) {
-      if (!_isCurrentPlayback(room, playback)) return;
-      Log.logPrint(e);
-      errorMsg.value = "播放失败";
-      _confirmPlaybackError(errorMsg.value);
-    }
   }
 
   @override
   void mediaEnd() {
-    if (playerClosing || !_playlistReady) return;
-    _cancelPendingPlaybackError();
-    playbackDiagnostics.terminal(PlaybackTerminal.eof);
+    if (playerClosing || _playback.ended) return;
     super.mediaEnd();
-    _retryPlayback();
+    _playback.terminal(PlaybackTerminal.eof);
   }
 
-  int mediaErrorRetryCount = 0;
   @override
   void mediaError(String error) {
-    if (playerClosing ||
-        !_playlistReady ||
-        _recoveryExhausted ||
-        _failedMediaGeneration == _mediaGeneration) {
-      return;
-    }
-    // mpv can report decoder errors during a short Douyu FLV buffering gap.
-    // An already playing stream gets time to resume. Confirmed EOF still
-    // goes straight to recovery through mediaEnd.
-    final douyuPlaybackInProgress =
-        site.id == Constant.kDouyu &&
-        (detail.value?.status ?? false) &&
-        _lastPlaybackPosition != null &&
-        (player.state.playing || player.state.buffering);
-    final grace = douyuPlaybackInProgress
-        ? const Duration(seconds: 5)
-        : const Duration(milliseconds: 750);
-    _nativeErrorTimer ??= Timer(grace, () {
-      _nativeErrorTimer = null;
-      _confirmPlaybackError(error);
-    });
-  }
-
-  void _confirmPlaybackError(String error) {
-    if (playerClosing || !_playlistReady) return;
-    _cancelPendingPlaybackError();
-    playbackDiagnostics.terminal(PlaybackTerminal.error);
-    super.mediaError(error);
-    _retryPlayback();
-  }
-
-  Future<void> _retryPlayback() async {
-    if (playerClosing ||
-        !_playlistReady ||
-        _recoveryExhausted ||
-        currentLineIndex < 0 ||
-        currentLineIndex >= playUrls.length) {
-      return;
-    }
-    if (_failedMediaGeneration == _mediaGeneration) return;
-    _failedMediaGeneration = _mediaGeneration;
-    if (_retryGeneration == _playGeneration) {
-      // Only a failure of the newly opened media needs another attempt.
-      // Duplicates from the old media have already returned above.
-      _pendingRetryMediaGeneration = _mediaGeneration;
-      return;
-    }
-    await _recoverPlayback();
-  }
-
-  Future<void> _recoverPlayback() async {
-    final room = _roomGeneration;
-    final playback = _playGeneration;
-    _retryGeneration = playback;
-    try {
-      while (_isCurrentPlayback(room, playback) && !_recoveryExhausted) {
-        // Two attempts per line, at most six without sustained playback.
-        // Refreshing a URL must not reset this budget.
-        if (_consecutiveRecoveryAttempts >= 6 ||
-            (mediaErrorRetryCount >= 2 &&
-                currentLineIndex + 1 >= playUrls.length)) {
-          _recoveryExhausted = true;
-          errorMsg.value = "播放失败，请刷新直播间重试";
-          Log.w("播放恢复已停止：已达到重试上限");
-          showPlaybackFailure();
-          return;
-        }
-        // Give the old stream's error/EOF notifications time to drain before
-        // replacing it, and avoid repeatedly rebuilding the native decoder.
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        if (!_isCurrentPlayback(room, playback)) return;
-        if (detail.value?.isRecord != true && !_recoveryWindow.tryStart()) {
-          _recoveryExhausted = true;
-          errorMsg.value = "直播多次中断，已暂停自动重试，请手动刷新";
-          Log.w("播放恢复已停止：短时间内多次重试");
-          showPlaybackFailure();
-          return;
-        }
-        if (mediaErrorRetryCount >= 2) {
-          currentLineIndex++;
-          mediaErrorRetryCount = 0;
-        }
-        mediaErrorRetryCount++;
-        final attempt = ++_consecutiveRecoveryAttempts;
-        playbackDiagnostics.recoveryAttempt();
-        Log.i("播放恢复：第 $attempt 次，重新获取直播地址");
-        try {
-          final request = _newSourceRequest();
-          if (!await request.run(
-            () => _refreshPlaybackSource(room, playback),
-          )) {
-            return;
-          }
-          await initPlaylist();
-          return;
-        } catch (e, stack) {
-          if (!_isCurrentPlayback(room, playback)) return;
-          Log.e("播放恢复失败：${e.runtimeType}", stack);
-          if (e is CoreError && !e.retriable) {
-            if (e.kind == CoreErrorKind.cancelled) return;
-            _recoveryExhausted = true;
-            errorMsg.value = e.toString();
-            showPlaybackFailure();
-            return;
-          }
-          // HTTP/open exceptions may not emit a native terminal event.
-          // Retry them here, under the same bounded recovery owner.
-        }
-      }
-    } finally {
-      if (_retryGeneration == playback) _retryGeneration = null;
-      if (_isCurrentPlayback(room, playback)) {
-        final pending = _pendingRetryMediaGeneration;
-        _pendingRetryMediaGeneration = null;
-        if (!_recoveryExhausted && pending == _mediaGeneration) {
-          unawaited(_recoverPlayback());
-        }
-      }
-    }
-  }
-
-  Future<bool> _refreshPlaybackSource(int room, int playback) async {
-    final requestedSite = site;
-    final selectedQuality = qualites[currentQuality];
-    final selectedIndex = currentQuality;
-    // Douyu keeps its timestamped signing arguments in detail.data; Douyin
-    // keeps URLs in quality.data. Refresh the whole source, not only the URL.
-    final freshDetail = await playbackDiagnostics.measure(
-      PlaybackStage.room,
-      () => requestedSite.liveSite.getRoomDetail(roomId: roomId),
+    if (playerClosing || _playback.ended) return;
+    _playback.nativeError(
+      douyu: site.id == Constant.kDouyu,
+      playingOrBuffering: player.state.playing || player.state.buffering,
     );
-    if (!_isCurrentPlayback(room, playback)) return false;
-    if (!freshDetail.status && requestedSite.id == Constant.kDouyin) {
-      _stopDanmaku();
-      _invalidateMessageBatch();
-      danmakuController?.clear();
-    }
-    if (!freshDetail.status && !freshDetail.isRecord) {
-      _recoveryExhausted = true;
-      _playlistReady = false;
-      liveStatus.value = false;
-      _liveDurationTimer?.cancel();
-      liveDuration.value = "00:00:00";
-      await runPlayerCommand(() async {
-        if (_isCurrentPlayback(room, playback)) await _stopPlayback();
-      });
-      return false;
-    }
-    final freshQualities = await playbackDiagnostics.measure(
-      PlaybackStage.quality,
-      () => requestedSite.liveSite.getPlayQualites(detail: freshDetail),
-    );
-    if (!_isCurrentPlayback(room, playback)) return false;
-    if (freshQualities.isEmpty) throw StateError('No live qualities');
-    var qualityIndex = selectedQuality.id == null
-        ? -1
-        : freshQualities.indexWhere((item) => item.id == selectedQuality.id);
-    if (qualityIndex < 0) {
-      qualityIndex = freshQualities.indexWhere(
-        (item) => item.quality == selectedQuality.quality,
-      );
-    }
-    if (qualityIndex < 0) {
-      qualityIndex = selectedIndex.clamp(0, freshQualities.length - 1);
-    }
-    final freshUrls = await playbackDiagnostics.measure(
-      PlaybackStage.urls,
-      () => requestedSite.liveSite.getPlayUrls(
-        detail: freshDetail,
-        quality: freshQualities[qualityIndex],
-      ),
-    );
-    if (!_isCurrentPlayback(room, playback)) return false;
-    if (freshUrls.urls.isEmpty) throw StateError('No live URLs');
-    final previousStart = detail.value?.showTime;
-    final previousChat = detail.value?.danmakuData;
-    final nextChat = freshDetail.danmakuData;
-    detail.value = freshDetail;
-    if (freshDetail.showTime != previousStart) startLiveDurationTimer();
-    qualites.value = freshQualities;
-    currentQuality = qualityIndex;
-    currentQualityInfo.value = freshQualities[qualityIndex].quality;
-    playUrls.value = freshUrls.urls;
-    playHeaders = freshUrls.headers;
-    currentLineIndex = currentLineIndex.clamp(0, playUrls.length - 1);
-    if (freshDetail.status &&
-        nextChat is DouyinDanmakuArgs &&
-        nextChat.roomId.isNotEmpty &&
-        (previousChat is! DouyinDanmakuArgs ||
-            previousChat.roomId != nextChat.roomId)) {
-      _stopDanmaku();
-      _invalidateMessageBatch();
-      danmakuController?.clear();
-      initDanmau();
-      unawaited(_startDanmaku(room, nextChat));
-    }
-    return true;
   }
 
   @override
-  void mediaPosition(Duration position) {
-    if (playerClosing ||
-        !_playlistReady ||
-        _failedMediaGeneration == _mediaGeneration) {
-      return;
-    }
-    final previous = _lastPlaybackPosition;
-    if (previous != null && position > previous) _cancelPendingPlaybackError();
-    if (_firstPlaybackPosition == null ||
-        (previous != null && position < previous)) {
-      _firstPlaybackPosition = position;
-    }
-    _lastPlaybackPosition = position;
-    // playing=true is emitted before a decoder has produced any frames.
-    // Advancing media time replenishes only the consecutive retry budget.
-    if (position - _firstPlaybackPosition! >= const Duration(seconds: 10)) {
-      mediaErrorRetryCount = 0;
-      _consecutiveRecoveryAttempts = 0;
-    }
-  }
+  void mediaPlaying(bool playing) => _playback.playing(playing);
+
+  @override
+  void mediaPosition(Duration position) => _playback.position(position);
 
   void showPlaybackFailure() {
     SmartDialog.showToast(errorMsg.value);
@@ -1162,8 +817,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (!playerClosing) _stopDanmaku();
     autoExitTimer?.cancel();
     autoExitTimer = null;
-    _cancelPendingPlaybackError();
-    _sourceRequest?.cancel();
+    if (!playerClosing) _playback.invalidate();
+    _stopLiveDuration();
     return super.closePlayer();
   }
 
@@ -1337,47 +992,63 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     );
   }
 
+  PlaybackSource? get playbackSelection => _playback.source;
+
+  // A recovery can replace or reorder the list while a picker is still open.
+  void chooseQuality(PlaybackSource displayed, int index) {
+    if (_selectionStillCurrent(displayed)) unawaited(getPlayUrl(index));
+  }
+
+  void chooseLine(PlaybackSource displayed, int index) {
+    if (_selectionStillCurrent(displayed)) changePlayLine(index);
+  }
+
+  bool _selectionStillCurrent(PlaybackSource displayed) {
+    if (playerClosing) return false;
+    if (identical(displayed, playbackSelection)) return true;
+    SmartDialog.showToast('播放源已更新，请重新选择');
+    return false;
+  }
+
   void showQualitySheet() {
+    final selection = playbackSelection;
+    if (selection == null) return;
     Utils.showBottomSheet(
       title: "切换清晰度",
-      child: RadioGroup(
-        groupValue: currentQuality,
-        onChanged: (e) {
+      child: RadioGroup<int>(
+        groupValue: selection.qualityIndex,
+        onChanged: (index) {
           Get.back();
-          currentQuality = e ?? 0;
-          getPlayUrl();
+          if (index != null) chooseQuality(selection, index);
         },
         child: ListView.builder(
-          itemCount: qualites.length,
-          itemBuilder: (_, i) {
-            var item = qualites[i];
-            return RadioListTile(value: i, title: Text(item.quality));
-          },
+          itemCount: selection.qualities.length,
+          itemBuilder: (_, i) => RadioListTile(
+            value: i,
+            title: Text(selection.qualities[i].quality),
+          ),
         ),
       ),
     );
   }
 
   void showPlayUrlsSheet() {
+    final selection = playbackSelection;
+    if (selection == null) return;
     Utils.showBottomSheet(
       title: "切换线路",
-      child: RadioGroup(
-        groupValue: currentLineIndex,
-        onChanged: (e) {
+      child: RadioGroup<int>(
+        groupValue: selection.line,
+        onChanged: (index) {
           Get.back();
-          //currentLineIndex = i;
-          //setPlayer();
-          changePlayLine(e ?? 0);
+          if (index != null) chooseLine(selection, index);
         },
         child: ListView.builder(
-          itemCount: playUrls.length,
-          itemBuilder: (_, i) {
-            return RadioListTile(
-              value: i,
-              title: Text("线路${i + 1}"),
-              secondary: Text(playUrls[i].contains(".flv") ? "FLV" : "HLS"),
-            );
-          },
+          itemCount: selection.urls.length,
+          itemBuilder: (_, i) => RadioListTile(
+            value: i,
+            title: Text(PlaybackSource.lineLabel(i, selection.urls[i])),
+          ),
         ),
       ),
     );
@@ -1617,15 +1288,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void openNaviteAPP() async {
+    final current = detail.value;
+    if (current == null) return;
     var naviteUrl = "";
     var webUrl = "";
     if (site.id == Constant.kBiliBili) {
       naviteUrl = "bilibili://live/${detail.value?.roomId}";
       webUrl = "https://live.bilibili.com/${detail.value?.roomId}";
     } else if (site.id == Constant.kDouyin) {
-      var args = detail.value?.danmakuData as DouyinDanmakuArgs;
-      naviteUrl = "snssdk1128://webcast_room?room_id=${args.roomId}";
-      webUrl = "https://live.douyin.com/${args.webRid}";
+      final args = current.danmakuData;
+      if (current.status && args is DouyinDanmakuArgs) {
+        naviteUrl = "snssdk1128://webcast_room?room_id=${args.roomId}";
+      }
+      webUrl = "https://live.douyin.com/${current.roomId}";
     } else if (site.id == Constant.kHuya) {
       var args = detail.value?.danmakuData as HuyaDanmakuArgs;
       naviteUrl =
@@ -1637,11 +1312,16 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       webUrl = "https://www.douyu.com/${detail.value?.roomId}";
     }
     try {
-      await launchUrlString(naviteUrl, mode: LaunchMode.externalApplication);
+      if (naviteUrl.isNotEmpty &&
+          await launchUrlString(naviteUrl, mode: LaunchMode.externalApplication)) {
+        return;
+      }
     } catch (e) {
       Log.logPrint(e);
-      SmartDialog.showToast("无法打开APP，将使用浏览器打开");
-      await launchUrlString(webUrl, mode: LaunchMode.externalApplication);
+    }
+    if (webUrl.isNotEmpty &&
+        !await launchUrlString(webUrl, mode: LaunchMode.externalApplication)) {
+      SmartDialog.showToast("无法打开平台直播间");
     }
   }
 
@@ -1651,8 +1331,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
 
     final generation = ++_roomGeneration;
-    _invalidatePlayback();
-    _liveDurationTimer?.cancel();
+    _playback.invalidate();
+    detail.value = null;
+    manuallyPaused.value = false;
+    liveStatus.value = false;
+    online.value = 0;
+    _stopLiveDuration();
+    liveDuration.value = '00:00:00';
+    isVertical.value = site.id == Constant.kDouyin;
     rxSite.value = site;
     rxRoomId.value = roomId;
 
@@ -1689,36 +1375,70 @@ $errorStack''');
   }
 
   Future<void> _stopPlayback() async {
+    // Exhausted recovery keeps its selection and the user's pause intent.
+    if (_playback.source == null) manuallyPaused.value = false;
+    _pausedByController = false;
     await player.stop();
-    _pausedForBackground = false;
+  }
+
+  bool get _shouldPause =>
+      manuallyPaused.value ||
+      (_playbackInBackground &&
+          !pip.startingOrActive &&
+          AppSettingsController.instance.playerAutoPause.value);
+
+  /// Native PiP actions and in-app controls share one explicit user intent.
+  /// A lifecycle transition may temporarily pause but must never override it.
+  @override
+  void requestPlayback(bool playing) {
+    if (playerClosing || _playback.source == null) return;
+    manuallyPaused.value = !playing;
+    _reconcilePlayback(explicitResume: playing);
+  }
+
+  @override
+  void onPictureInPictureChanged(bool active) {
+    super.onPictureInPictureChanged(active);
+    if (!playerClosing && _playbackInBackground) {
+      _reconcilePlayback();
+    }
   }
 
   void _updatePlaybackLifecycle(AppLifecycleState state) {
-    final background = state == AppLifecycleState.paused ||
+    final background =
+        state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached;
     if ((!background && state != AppLifecycleState.resumed) ||
         _playbackInBackground == background) {
       return;
     }
     _playbackInBackground = background;
-    unawaited(runPlayerCommand(() async {
-      if (_playbackInBackground != background) return;
-      if (background) {
-        if (AppSettingsController.instance.playerAutoPause.value &&
-            player.state.playing) {
-          await player.pause();
-          _pausedForBackground = true;
+    _reconcilePlayback();
+  }
+
+  void _reconcilePlayback({bool explicitResume = false}) {
+    final generation = _roomGeneration;
+    unawaited(
+      runPlayerCommand(() async {
+        if (!_isCurrentRoom(generation)) return;
+        if (_shouldPause) {
+          if (player.state.playing) {
+            _playback.playing(false);
+            await player.pause();
+            _pausedByController = true;
+          }
+        } else if (_pausedByController || explicitResume) {
+          _pausedByController = false;
+          // play() seeks completed media back to zero. Recovery opens a fresh
+          // source when the previous stream has already ended.
+          if (!player.state.playing &&
+              !player.state.completed &&
+              !_playback.ended) {
+            await player.play();
+          }
         }
-      } else if (_pausedForBackground) {
-        _pausedForBackground = false;
-        // play() seeks completed media back to zero. Recovery opens a fresh
-        // source when the previous stream has already ended.
-        if (!player.state.completed &&
-            _failedMediaGeneration != _mediaGeneration) {
-          await player.play();
-        }
-      }
-    }));
+      }),
+    );
   }
 
   @override
@@ -1750,14 +1470,51 @@ $errorStack''');
     }
   }
 
-  void startLiveDurationTimer() {
+  void _stopLiveDuration() {
+    _durationRequest?.cancel();
+    _durationRequest = null;
     _liveDurationTimer?.cancel();
+    _liveDurationTimer = null;
+  }
+
+  void startLiveDurationTimer() {
+    _stopLiveDuration();
     final room = detail.value;
     if (room == null || !room.status) {
       liveDuration.value = "00:00:00";
       return;
     }
-    final start = int.tryParse(room.showTime ?? '');
+    _displayLiveDuration(room.showTime);
+  }
+
+  Future<void> _resolveLiveDuration() async {
+    final room = detail.value;
+    if (room == null ||
+        !room.status ||
+        room.showTime != null ||
+        _durationRequest != null ||
+        playerClosing) {
+      return;
+    }
+    // Keep this token until refresh or a new broadcast. Switching CDN or
+    // quality must not trigger another lookup for the same live session.
+    final request = _durationRequest = RequestContext(
+      timeout: const Duration(seconds: 3),
+    );
+    try {
+      final time = await request.run(
+        () => site.liveSite.resolveLiveStartTime(room),
+      );
+      if (!playerClosing && identical(_durationRequest, request)) {
+        _displayLiveDuration(time);
+      }
+    } catch (_) {
+      // The time is optional. Never replace a working stream with an error.
+    }
+  }
+
+  void _displayLiveDuration(String? time) {
+    final start = int.tryParse(time ?? '');
     if (start == null || start <= 0) {
       liveDuration.value = "--:--:--";
       return;
@@ -1790,13 +1547,12 @@ $errorStack''');
       FollowService.instance.endWatching();
       _watchRegistered = false;
     }
-    _invalidatePlayback();
     try {
       SmartDialog.dismiss(status: SmartStatus.loading);
       WidgetsBinding.instance.removeObserver(this);
       scrollController.removeListener(scrollListener);
       scrollController.dispose();
-      _liveDurationTimer?.cancel();
+      _stopLiveDuration();
     } finally {
       super.onClose();
       danmakuController = null;

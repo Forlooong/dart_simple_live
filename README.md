@@ -31,6 +31,8 @@
 
 当前维护 Android、Android TV、iOS、Windows 和 Linux。macOS 暂不发布。
 
+Android 手机端与 iOS 共用播放逻辑和版本号。详见[直播播放功能对照与验收](docs/live-playback.md)。
+
 ## 项目结构
 
 - `simple_live_core` 项目核心库，实现获取各个网站的信息及弹幕。

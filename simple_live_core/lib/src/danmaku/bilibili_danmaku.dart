@@ -18,17 +18,6 @@ class BiliBiliDanmakuArgs {
     required this.uid,
     required this.cookie,
   });
-  @override
-  String toString() {
-    return json.encode({
-      "roomId": roomId,
-      "token": token,
-      "serverHost": serverHost,
-      "buvid": buvid,
-      "uid": uid,
-      "cookie": cookie,
-    });
-  }
 }
 
 class BiliBiliDanmaku extends NativeLiveDanmaku {

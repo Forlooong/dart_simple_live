@@ -279,24 +279,26 @@ void main() {
     });
   });
 
-  testWidgets('decoded chat batches keep updating while the overlay is off',
-      (tester) async {
+  testWidgets('decoded chat batches keep updating while the overlay is off', (
+    tester,
+  ) async {
     await _withRoom(tester, (controller) async {
-      void receiveBatch(String content) =>
-          controller.liveDanmaku.onMessages!([
-            LiveMessage(
-              type: LiveMessageType.chat,
-              userName: 'viewer',
-              message: content,
-              color: LiveMessageColor.white,
-            ),
-          ]);
+      void receiveBatch(String content) => controller.liveDanmaku.onMessages!([
+        LiveMessage(
+          type: LiveMessageType.chat,
+          userName: 'viewer',
+          message: content,
+          color: LiveMessageColor.white,
+        ),
+      ]);
 
       receiveBatch('两处都显示');
       await tester.pump(const Duration(milliseconds: 60));
       expect(controller.messages.last.message, '两处都显示');
-      expect(_scrollPainter(tester).scrollDanmakuItems.single.content.text,
-          '两处都显示');
+      expect(
+        _scrollPainter(tester).scrollDanmakuItems.single.content.text,
+        '两处都显示',
+      );
 
       controller.showDanmakuState.value = false;
       await tester.pump();
@@ -310,43 +312,65 @@ void main() {
       receiveBatch('恢复滚动弹幕');
       await tester.pump(const Duration(milliseconds: 60));
       expect(controller.messages.last.message, '恢复滚动弹幕');
-      expect(_scrollPainter(tester).scrollDanmakuItems.single.content.text,
-          '恢复滚动弹幕');
+      expect(
+        _scrollPainter(tester).scrollDanmakuItems.single.content.text,
+        '恢复滚动弹幕',
+      );
       expect(tester.takeException(), isNull);
     });
   });
 
-
-  testWidgets('visible Douyin room keeps painting chat after focus loss', (tester) async {
+  testWidgets('visible Douyin room keeps painting chat after focus loss', (
+    tester,
+  ) async {
     final room = LiveRoomController(
-      pSite: Site(id: 'douyin', liveSite: LiveSite(), logo: '', name: 'fixture'),
+      pSite: Site(
+        id: 'douyin',
+        liveSite: LiveSite(),
+        logo: '',
+        name: 'fixture',
+      ),
       pRoomId: 'room',
     );
     await _withRoom(tester, (controller) async {
       _receive(controller, 'before focus loss');
       await tester.pump(const Duration(milliseconds: 70));
       expect(controller.messages.last.message, 'before focus loss');
-      expect(_scrollPainter(tester).scrollDanmakuItems.single.lastDrawTick, isNotNull);
+      expect(
+        _scrollPainter(tester).scrollDanmakuItems.single.lastDrawTick,
+        isNotNull,
+      );
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
-      controller.liveDanmaku.onMessages!([LiveMessage(
-        type: LiveMessageType.chat,
-        userName: 'fixture',
-        message: 'while visible unfocused',
-        color: LiveMessageColor.white,
-      )]);
+      controller.liveDanmaku.onMessages!([
+        LiveMessage(
+          type: LiveMessageType.chat,
+          userName: 'fixture',
+          message: 'while visible unfocused',
+          color: LiveMessageColor.white,
+        ),
+      ]);
       await tester.pump(const Duration(milliseconds: 70));
-      final listUpdated = controller.messages.any((message) => message.message == 'while visible unfocused');
-      final painted = _scrollPainter(tester).scrollDanmakuItems.any((item) =>
-        item.content.text == 'while visible unfocused' && item.lastDrawTick != null);
-      expect((listUpdated, painted), (true, true),
-        reason: 'An inactive but visible room continues showing incoming chat.');
+      final listUpdated = controller.messages.any(
+        (message) => message.message == 'while visible unfocused',
+      );
+      final painted = _scrollPainter(tester).scrollDanmakuItems.any(
+        (item) =>
+            item.content.text == 'while visible unfocused' &&
+            item.lastDrawTick != null,
+      );
+      expect(
+        (listUpdated, painted),
+        (true, true),
+        reason: 'An inactive but visible room continues showing incoming chat.',
+      );
     }, room: room);
   });
 
-  testWidgets('new chat is painted after returning from the background',
-      (tester) async {
+  testWidgets('new chat is painted after returning from the background', (
+    tester,
+  ) async {
     await _withRoom(tester, (controller) async {
       _receive(controller, 'before background');
       await tester.pump(const Duration(milliseconds: 60));

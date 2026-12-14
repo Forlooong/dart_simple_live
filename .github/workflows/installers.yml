@@ -1,5 +1,5 @@
 name: Build installers
-run-name: "Build all platforms · Main 1.12.41+11142 · TV 1.7.31+10636 · #${{ github.run_number }}"
+run-name: "Build all platforms · Main 1.12.42+11143 · TV 1.7.32+10637 · #${{ github.run_number }}"
 
 on:
   push:

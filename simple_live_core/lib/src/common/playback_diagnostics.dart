@@ -2,7 +2,7 @@ import 'dart:collection';
 
 enum PlaybackStage { room, quality, urls, open }
 
-enum PlaybackTerminal { error, eof }
+enum PlaybackTerminal { error, eof, stalled }
 
 /// Passive, local-only playback observations. Never accepts source URLs,
 /// headers, room IDs, error messages, or other provider-controlled text.

@@ -46,22 +46,30 @@ mixin PlayerMixin {
     if (Platform.isAndroid) {
       await pp.setProperty('force-seekable', 'yes');
     }
+    if (playerClosing) return;
+    // Use the same bounded in-memory cache as the phone player. A live stream
+    // must not depend on a writable temporary directory on TV.
+    await pp.setProperty('cache-on-disk', 'no');
   }
 
-  /// 视频控制器
   late final videoController = VideoController(
     player,
-    configuration: AppSettingsController.instance.playerCompatMode.value
-        ? const VideoControllerConfiguration(
-            vo: 'mediacodec_embed',
-            hwdec: 'mediacodec',
-          )
-        : VideoControllerConfiguration(
-            enableHardwareAcceleration:
-                AppSettingsController.instance.hardwareDecode.value,
-            androidAttachSurfaceAfterVideoParameters: false,
-          ),
+    configuration: _videoConfiguration(),
   );
+
+  VideoControllerConfiguration _videoConfiguration() {
+    final settings = AppSettingsController.instance;
+    final output = PlaybackOutput(Platform.operatingSystem).video(
+      hardwareDecode: settings.hardwareDecode.value,
+      compatibilityMode: settings.playerCompatMode.value,
+    );
+    return VideoControllerConfiguration(
+      vo: output.vo,
+      hwdec: output.hwdec,
+      enableHardwareAcceleration: output.hardwareSurface,
+      androidAttachSurfaceAfterVideoParameters: output.vo == 'mediacodec_embed',
+    );
+  }
 }
 mixin PlayerStateMixin on PlayerMixin {
   /// 是否显示弹幕
@@ -204,16 +212,13 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
 
   /// 初始化一些系统状态
   void initSystem() async {
-    // 屏幕常亮
-    WakelockPlus.enable();
-
     // 开始隐藏计时
     resetHideControlsTimer();
   }
 
   /// 释放一些系统状态
   Future resetSystem() async {
-    await WakelockPlus.disable();
+    await WakelockPlus.disable().catchError((Object _) {});
   }
 
   /// 是否是IOS16以下
@@ -245,7 +250,6 @@ class PlayerController extends BaseController
   StreamSubscription? _completedSubscription;
   StreamSubscription? _widthSubscription;
   StreamSubscription? _heightSubscription;
-  StreamSubscription? _logSubscription;
   StreamSubscription? _positionSubscription;
   StreamSubscription? _playingSubscription;
   StreamSubscription? _bufferingSubscription;
@@ -272,13 +276,13 @@ class PlayerController extends BaseController
       mediaPosition(position);
     });
     _playingSubscription = player.stream.playing.listen((value) {
-      if (!playerClosing) playbackDiagnostics.playing(value);
+      if (playerClosing) return;
+      playbackDiagnostics.playing(value);
+      mediaPlaying(value);
+      unawaited(WakelockPlus.toggle(enable: value).catchError((Object _) {}));
     });
     _bufferingSubscription = player.stream.buffering.listen((value) {
       if (!playerClosing) playbackDiagnostics.buffering(value);
-    });
-    _logSubscription = player.stream.log.listen((event) {
-      // Native provider messages may contain signed URLs. Do not persist them.
     });
     _widthSubscription = player.stream.width.listen((event) {
       if (playerClosing) return;
@@ -304,7 +308,6 @@ class PlayerController extends BaseController
       if (_completedSubscription != null) _completedSubscription!.cancel(),
       if (_widthSubscription != null) _widthSubscription!.cancel(),
       if (_heightSubscription != null) _heightSubscription!.cancel(),
-      if (_logSubscription != null) _logSubscription!.cancel(),
       if (_positionSubscription != null) _positionSubscription!.cancel(),
       if (_playingSubscription != null) _playingSubscription!.cancel(),
       if (_bufferingSubscription != null) _bufferingSubscription!.cancel(),
@@ -313,6 +316,8 @@ class PlayerController extends BaseController
 
   void mediaEnd() {}
   void mediaError(String error) {}
+  void mediaPlaying(bool playing) {}
+
   void mediaPosition(Duration position) {}
 
   Future<void>? _closeFuture;
