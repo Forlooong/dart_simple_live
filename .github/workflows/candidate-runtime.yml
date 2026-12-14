@@ -144,7 +144,11 @@ jobs:
           adb logcat -b crash -c
           adb shell am start -W -n "$package/.MainActivity" | grep -F 'Status: ok'
           sleep 12
-          adb shell pidof "$package"
+          adb shell pidof "$package" || {
+            adb shell dumpsys activity exit-info "$package" | head -50 || true
+            adb logcat -b crash -d | grep -E 'Fatal signal|FATAL EXCEPTION|Process:|Caused by:|backtrace:|#[0-9]+ pc|UnsatisfiedLinkError' | tail -80 || true
+            exit 1
+          }
           adb logcat -b crash -d > "$RUNNER_TEMP/crash-summary.txt"
           if grep -F "Process: $package" "$RUNNER_TEMP/crash-summary.txt"; then exit 1; fi
           echo "Verified launch and in-place upgrade at $PAGE_SIZE-byte pages." >> "$GITHUB_STEP_SUMMARY"
