@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful master installer build run ID (all five platforms)
+        description: Successful master installer build run ID (all six platform jobs)
         required: true
         type: string
       publish:

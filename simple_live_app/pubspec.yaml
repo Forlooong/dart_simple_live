@@ -1,5 +1,5 @@
 name: simple_live_app
-version: 1.12.43+11144
+version: 1.12.45+11146
 publish_to: none
 description: "Simple Live APP"
 environment:

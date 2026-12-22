@@ -16,17 +16,18 @@ from verify_installer_identity import BUNDLE_IDS
 from version import candidate_version
 
 REPOSITORY = 'Forlooong/dart_simple_live'
-JOBS = {'android-apk', 'tv-apk', 'ios', 'windows', 'linux'}
+JOBS = {'android-apk', 'tv-apk', 'ios', 'macos', 'windows', 'linux'}
 TARGETS = [('main', 'Android', 'android', arch) for arch in ('arm32', 'arm64', 'x64')] + [
     ('tv', 'Android-TV', 'android', arch) for arch in ('arm32', 'arm64', 'x64')] + [
     ('main', 'Windows', 'windows', 'x64'), ('main', 'Linux', 'linux', 'x64'),
-    ('main', 'iOS', 'ios', 'arm64')]
+    ('main', 'iOS', 'ios', 'arm64'), ('main', 'macOS', 'macos', 'universal')]
 
 
 def installer_names(app, platform, arch, name, build, run_number, run_attempt):
     label = 'android-tv' if app == 'tv' else platform
     suffix = {'android': f'{label}-{arch}.apk', 'ios': 'ios-arm64-unsigned.ipa',
-              'windows': 'windows-x64-unsigned.exe', 'linux': 'linux-x64.deb'}[platform]
+              'windows': 'windows-x64-unsigned.exe', 'linux': 'linux-x64.deb',
+              'macos': 'macos-universal-unsigned.dmg'}[platform]
     candidate = candidate_version(f'{name}+{build}', run_number, run_attempt)
     return f'SimpleLive-{candidate}-{suffix}', f'SimpleLive-{name}-{suffix}'
 
@@ -103,7 +104,7 @@ def validate_run(run, jobs):
             'Require a successful trusted master installer run')
     require({j['name'] for j in jobs} == JOBS and len(jobs) == len(JOBS) and
             all(j['conclusion'] == 'success' and j['run_attempt'] == run['run_attempt']
-                for j in jobs), 'All five jobs must succeed in the same attempt')
+                for j in jobs), 'All six jobs must succeed in the same attempt')
 
 
 def verify_ipa(path, name, build):
@@ -179,7 +180,7 @@ def main():
         identity = f'{name}+{build}-r{run["run_number"]}.{run["run_attempt"]}-{actual[:7]}'
         suffix = {'android': f'{arch}-ReleaseSigned.apk',
                   'windows': 'x64-Setup-Unsigned.exe', 'linux': 'x64.deb',
-                  'ios': 'arm64-Unsigned.ipa'}[platform]
+                  'ios': 'arm64-Unsigned.ipa', 'macos': 'universal-Unsigned.dmg'}[platform]
         legacy_name = f'Simple-Live-{identity}-{label}-{suffix}'
         candidate_name, filename = installer_names(
             app, platform, arch, name, build, run['run_number'], run['run_attempt'])
@@ -237,6 +238,7 @@ def main():
     notes = ((description + '\n\n') if description else '') + (
         '- Android / TV 可使用相同签名的新版覆盖安装；桌面端下载对应安装包更新。\n'
         '- iOS 提供未签名 arm64 IPA，需自行签名后安装，不是 App Store 发行版。\n\n'
+        '- macOS 提供适用于 Apple 芯片与 Intel 的通用 DMG，未签名、未公证。\n\n'
         '基于 [Simple Live](https://github.com/xiaoyaocz/dart_simple_live)，'
         '由 Forlooong 维护。源码、GPLv3 许可证及第三方声明见附件。\n')
     (output.parent / 'release-notes.md').write_text(release_body(notes, manifest_bytes), encoding='utf-8')
