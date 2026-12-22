@@ -22,6 +22,7 @@ class UpdateReleaseTest(unittest.TestCase):
             ('main', 'ios', 'arm64', 'ios-arm64-unsigned.ipa'),
             ('main', 'windows', 'x64', 'windows-x64-unsigned.exe'),
             ('main', 'linux', 'x64', 'linux-x64.deb'),
+            ('main', 'macos', 'universal', 'macos-universal-unsigned.dmg'),
         ]
         for app, platform, arch, suffix in cases:
             with self.subTest(suffix=suffix):
@@ -85,12 +86,12 @@ class UpdateReleaseTest(unittest.TestCase):
         self.jobs = [{'name': name, 'conclusion': 'success', 'run_attempt': 2}
                      for name in JOBS]
 
-    def test_complete_run_and_nine_target_packages(self):
+    def test_complete_run_and_ten_target_packages(self):
         validate_run(self.run, self.jobs)
-        self.assertEqual(len(TARGETS), 9)
-        self.assertEqual(len(set(TARGETS)), 9)
-        self.assertEqual(JOBS, {'android-apk', 'tv-apk', 'ios', 'windows', 'linux'})
-        self.assertEqual({target[2] for target in TARGETS}, {'android', 'ios', 'windows', 'linux'})
+        self.assertEqual(len(TARGETS), 10)
+        self.assertEqual(len(set(TARGETS)), 10)
+        self.assertEqual(JOBS, {'android-apk', 'tv-apk', 'ios', 'macos', 'windows', 'linux'})
+        self.assertEqual({target[2] for target in TARGETS}, {'android', 'ios', 'macos', 'windows', 'linux'})
         self.assertIn(('main', 'iOS', 'ios', 'arm64'), TARGETS)
         with self.assertRaises(ValueError):
             validate_run(self.run, [j for j in self.jobs if j['name'] != 'ios'])

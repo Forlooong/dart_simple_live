@@ -5,16 +5,16 @@
 | Actions 名称 | 用途 |
 | --- | --- |
 | `CI · Pull requests` | PR 常规契约检查，不发布 |
-| `Build · Installers` | 在 `master` 手动构建 Android、TV、iOS、Windows、Linux；相关 PR 做 iOS 和仓库内 Windows 验证，不上传安装包 |
+| `Build · Installers` | 在 `master` 手动构建 Android、TV、iOS、macOS、Windows、Linux；相关 PR 做 iOS 和仓库内 macOS、Windows 验证，不上传安装包 |
 | `Diagnostics · Candidate runtime` | 按需验证候选版启动、覆盖安装和运行 |
 | `Release · Review or publish` | 用同一个成功构建的 run ID 先预览，审核后才发布 |
 
-五个平台独立运行，任何构建都不会自行创建 Release 或标签。
-正式发布仍要求五个平台在同一次构建尝试通过。
+六个构建任务独立运行，任何构建都不会自行创建 Release 或标签。
+正式发布仍要求六个构建任务在同一次构建尝试通过。
 
 ## 产物在哪里
 
-- 构建暂存：`simple_live_app/build/dist/{android,ios,windows,linux}/`，
+- 构建暂存：`simple_live_app/build/dist/{android,ios,macos,windows,linux}/`，
   TV 单独在 `simple_live_tv_app/build/dist/android-tv/`。这些目录不入库。
 - 下载候选包：打开该次 **Build · Installers** 运行页的 **Artifacts**。发布预览在 **Release · Review or publish** 的 `update-release-review`。
 - 下载正式包：[Releases 最新版](https://github.com/Forlooong/dart_simple_live/releases/latest)。更新清单、校验和、许可证、源码包随发行版一起保留；候选包不是发布源。
@@ -22,14 +22,14 @@
 ### 包名
 
 - 候选包：`SimpleLive-1.12.43-b11144-r35.2-android-arm64.apk`（含构建号、运行号和尝试次数，提交 SHA 仍可在运行和清单中核对）。
-- 正式包：`SimpleLive-1.12.43-android-arm64.apk`。TV 用 `android-tv`，iOS 和 Windows 未签名包保留 `unsigned`。
+- 正式包：`SimpleLive-1.12.43-android-arm64.apk`。TV 用 `android-tv`，iOS、macOS 和 Windows 未签名包保留 `unsigned`。
 - `update.json`、校验和、已发布版本的文件名和下载链接不改。
 
 ## Manual publication and application updates
 
 The separate `Release · Review or publish` workflow accepts a successful
-`Build · Installers` run ID from this repository's `master` branch. All five jobs must pass
-in the same attempt. It checks the nine installer artifacts against their GitHub
+`Build · Installers` run ID from this repository's `master` branch. All six jobs must pass
+in the same attempt. It checks the ten installer artifacts against their GitHub
 SHA-256 digests and rechecks APK signatures, package IDs, ABI and versions, and the IPA bundle ID and both version fields. Select
 `publish: false` first to inspect the review artifact. Select `publish: true` only
 after reviewing the packages, licenses and source. Publication creates a draft,
@@ -157,7 +157,7 @@ before claiming end-to-end upgrade success.
 
 ## Downloads and evidence
 
-The workflow uploads nine installer files: six APKs, one IPA, one EXE and one DEB. Each is an individual artifact with `archive: false`, retained for 14 days.
+The workflow uploads ten installer files: six APKs, one IPA, one EXE and one DEB. Each is an individual artifact with `archive: false`, retained for 14 days.
 No outer ZIPs, source bundles, checksum files or lockfiles are extra downloads.
 Summaries contain only the package version and download links. Checksums and
 build details remain in the step logs. Native libraries,

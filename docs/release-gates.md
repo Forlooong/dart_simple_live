@@ -6,7 +6,7 @@ until the applicable gates below have evidence for the **same full commit SHA**.
 
 ## Required evidence
 
-- All five independent jobs in `Build · Installers` succeed on the
+- All six independent jobs in `Build · Installers` succeed on the
   final SHA. Missing Android/TV signing keys are a blocker, not a successful build. A previous green run
   does not validate later source or packaging changes. Record workflow URLs,
   attempt numbers, artifact names and SHA-256 checksums.
@@ -25,6 +25,7 @@ until the applicable gates below have evidence for the **same full commit SHA**.
 - iOS: run the simulator native smoke test and verify the arm64 on-device bundle,
   bundle ID and version/build against the main app. Label the IPA unsigned;
   simulator checks are not proof of signed installation or a real-device upgrade.
+- macOS: verify both arm64 and x86_64 in the app and native libraries, check bundle identity, and mount and verify the unsigned, non-notarized DMG.
 - Verify native loading and packaging on each build host. Windows packages are
   unsigned. Record this limitation.
 

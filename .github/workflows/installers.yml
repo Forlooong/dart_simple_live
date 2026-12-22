@@ -1,5 +1,5 @@
 name: Build · Installers
-run-name: "Build all platforms · Main 1.12.43+11144 · TV 1.7.33+10638 · #${{ github.run_number }}"
+run-name: "Build all platforms · Main 1.12.44+11145 · TV 1.7.34+10639 · #${{ github.run_number }}"
 
 on:
   pull_request:
@@ -471,7 +471,7 @@ jobs:
 
   ios:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       # connectivity_plus uses APIs introduced in the Apple 26 SDKs.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -546,6 +546,93 @@ jobs:
         env:
           DOWNLOAD_URL: ${{ steps.upload_package.outputs.artifact-url }}
         run: printf '[iOS IPA · unsigned](%s)\n' "$DOWNLOAD_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    env:
+      # connectivity_plus uses APIs introduced in the Apple 26 SDKs.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: simple_live_app
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Check version and prepare build identity
+        id: metadata
+        run: python ../tool/version.py metadata main
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.38.10'
+          channel: stable
+          cache: true
+      - name: Set up Rust native targets
+        uses: ./.github/actions/setup-native
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - name: Restore locked packages
+        run: flutter pub get --enforce-lockfile
+      - uses: ./.github/actions/check-native
+      - name: Configure macOS release
+        run: flutter build macos --release --no-pub --config-only
+      - name: Build unsigned universal macOS app
+        run: |
+          xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner \
+            -configuration Release -derivedDataPath "$PWD/build/macos" \
+            -destination 'generic/platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO -quiet
+      - name: Verify both native library architectures
+        run: python ../tool/verify_native_bundle.py macos "build/macos/Build/Products/Release/Simple Live.app"
+      - name: Verify macOS bundle identity
+        env:
+          PACKAGE_VERSION: ${{ steps.metadata.outputs.package_version }}
+        run: python ../tool/verify_installer_identity.py macos "build/macos/Build/Products/Release/Simple Live.app" "$PACKAGE_VERSION"
+      - name: Package macOS app
+        env:
+          APP_VERSION: ${{ steps.metadata.outputs.candidate_version }}
+        run: |
+          set -euo pipefail
+          app='build/macos/Build/Products/Release/Simple Live.app'
+          test -d "$app"
+          lipo "$app/Contents/MacOS/Simple Live" -verify_arch arm64 x86_64
+          mkdir -p build/dist/macos
+          mkdir -p build/dmg-root
+          ditto "$app" 'build/dmg-root/Simple Live.app'
+          ln -s /Applications build/dmg-root/Applications
+          dmg="build/dist/macos/SimpleLive-${APP_VERSION}-macos-universal-unsigned.dmg"
+          hdiutil create -volname 'Simple Live' -srcfolder build/dmg-root -ov -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          mountpoint="$RUNNER_TEMP/simple-live-dmg"
+          mkdir -p "$mountpoint"
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mountpoint"
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          python ../tool/verify_native_bundle.py macos "$mountpoint/Simple Live.app"
+          test "$(readlink "$mountpoint/Applications")" = /Applications
+          lipo "$mountpoint/Simple Live.app/Contents/MacOS/Simple Live" -verify_arch arm64 x86_64
+          hdiutil detach "$mountpoint"
+          trap - EXIT
+          (cd build/dist/macos && shasum -a 256 *.dmg > SHA256SUMS.txt)
+          printf '%s\n' "macOS $APP_VERSION · arm64 + x64 · unsigned DMG" 'Open the DMG and drag Simple Live to Applications. Not notarized; macOS may prevent opening this build.' >> "$GITHUB_STEP_SUMMARY"
+          cat build/dist/macos/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload macOS package
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: SimpleLive-${{ steps.metadata.outputs.candidate_version }}-macos-universal-unsigned
+          path: simple_live_app/build/dist/macos/*.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
 
   windows:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
