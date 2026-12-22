@@ -1,13 +1,7 @@
-name: Build installers
+name: Build · Installers
 run-name: "Build all platforms · Main 1.12.42+11143 · TV 1.7.32+10637 · #${{ github.run_number }}"
 
 on:
-  push:
-    branches: [master]
-    paths-ignore:
-      - .github/workflows/update-release.yml
-      - tool/prepare_update_release.py
-      - tool/test_update_release.py
   pull_request:
     branches: [master]
     paths:
@@ -170,12 +164,12 @@ jobs:
           test -n "$apksigner"
           aapt2="$(dirname "$apksigner")/aapt2"
           test -x "$aapt2"
-          mkdir -p build/apk-artifacts
+          mkdir -p build/dist/android
           for abi in arm64-v8a armeabi-v7a x86_64; do
             apk="build/app/outputs/flutter-apk/app-${abi}-release.apk"
             test -s "$apk"
-            "$apksigner" verify --print-certs "$apk" > "build/apk-artifacts/${abi}-SIGNING-CERT.txt"
-            python ../tool/verify_apk_signer.py main "build/apk-artifacts/${abi}-SIGNING-CERT.txt"
+            "$apksigner" verify --print-certs "$apk" > "build/dist/android/${abi}-SIGNING-CERT.txt"
+            python ../tool/verify_apk_signer.py main "build/dist/android/${abi}-SIGNING-CERT.txt"
             case "$abi" in
               arm64-v8a) arch=arm64; offset=2000 ;;
               armeabi-v7a) arch=arm32; offset=1000 ;;
@@ -190,12 +184,12 @@ jobs:
               echo "::error::$abi APK version $actual_name+$actual_code does not match source $PACKAGE_VERSION (expected ABI code $expected_code)"
               exit 1
             fi
-            printf 'Source: %s\nAPK: %s+%s\n' "$PACKAGE_VERSION" "$actual_name" "$actual_code" > "build/apk-artifacts/${abi}-VERSION.txt"
-            cp "$apk" "build/apk-artifacts/Simple-Live-${APP_VERSION}-Android-${arch}-${SIGNING_LABEL}.apk"
+            printf 'Source: %s\nAPK: %s+%s\n' "$PACKAGE_VERSION" "$actual_name" "$actual_code" > "build/dist/android/${abi}-VERSION.txt"
+            cp "$apk" "build/dist/android/Simple-Live-${APP_VERSION}-Android-${arch}-${SIGNING_LABEL}.apk"
           done
-          cp pubspec.lock build/apk-artifacts/pubspec.lock
-          flutter --version > build/apk-artifacts/FLUTTER-VERSION.txt
-          cd build/apk-artifacts
+          cp pubspec.lock build/dist/android/pubspec.lock
+          flutter --version > build/dist/android/FLUTTER-VERSION.txt
+          cd build/dist/android
           sha256sum *.apk > SHA256SUMS.txt
           sha256sum "Simple-Live-${APP_VERSION}-Android-arm64-${SIGNING_LABEL}.apk" > arm64-SHA256SUMS.txt
           printf '%s\n' \
@@ -217,7 +211,7 @@ jobs:
         id: upload_arm64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_app/build/apk-artifacts/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-arm64-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_app/build/dist/android/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-arm64-${{ steps.signing.outputs.label }}.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -226,7 +220,7 @@ jobs:
         id: upload_arm32
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_app/build/apk-artifacts/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-arm32-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_app/build/dist/android/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-arm32-${{ steps.signing.outputs.label }}.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -235,7 +229,7 @@ jobs:
         id: upload_x64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_app/build/apk-artifacts/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-x64-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_app/build/dist/android/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-x64-${{ steps.signing.outputs.label }}.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -247,7 +241,7 @@ jobs:
           X64_URL: ${{ steps.upload_x64.outputs.artifact-url }}
         run: |
           printf '[arm64 APK](%s) · [arm32 APK](%s) · [x64 APK](%s)\n' "$ARM64_URL" "$ARM32_URL" "$X64_URL" >> "$GITHUB_STEP_SUMMARY"
-          cat build/apk-artifacts/BUILD-INFO.txt build/apk-artifacts/SHA256SUMS.txt
+          cat build/dist/android/BUILD-INFO.txt build/dist/android/SHA256SUMS.txt
 
       - name: Remove temporary release signing files
         if: always()
@@ -390,12 +384,12 @@ jobs:
           test -n "$apksigner"
           aapt2="$(dirname "$apksigner")/aapt2"
           test -x "$aapt2"
-          mkdir -p build/apk-artifacts
+          mkdir -p build/dist/android-tv
           for abi in arm64-v8a armeabi-v7a x86_64; do
             apk="build/app/outputs/flutter-apk/app-${abi}-release.apk"
             test -s "$apk"
-            "$apksigner" verify --print-certs "$apk" > "build/apk-artifacts/${abi}-SIGNING-CERT.txt"
-            python ../tool/verify_apk_signer.py tv "build/apk-artifacts/${abi}-SIGNING-CERT.txt"
+            "$apksigner" verify --print-certs "$apk" > "build/dist/android-tv/${abi}-SIGNING-CERT.txt"
+            python ../tool/verify_apk_signer.py tv "build/dist/android-tv/${abi}-SIGNING-CERT.txt"
             case "$abi" in
               arm64-v8a) arch=arm64; offset=2000 ;;
               armeabi-v7a) arch=arm32; offset=1000 ;;
@@ -410,12 +404,12 @@ jobs:
               echo "::error::$abi APK version $actual_name+$actual_code does not match source $PACKAGE_VERSION (expected ABI code $expected_code)"
               exit 1
             fi
-            printf 'Source: %s\nAPK: %s+%s\n' "$PACKAGE_VERSION" "$actual_name" "$actual_code" > "build/apk-artifacts/${abi}-VERSION.txt"
-            cp "$apk" "build/apk-artifacts/Simple-Live-${APP_VERSION}-Android-TV-${arch}-${SIGNING_LABEL}.apk"
+            printf 'Source: %s\nAPK: %s+%s\n' "$PACKAGE_VERSION" "$actual_name" "$actual_code" > "build/dist/android-tv/${abi}-VERSION.txt"
+            cp "$apk" "build/dist/android-tv/Simple-Live-${APP_VERSION}-Android-TV-${arch}-${SIGNING_LABEL}.apk"
           done
-          cp pubspec.lock build/apk-artifacts/pubspec.lock
-          flutter --version > build/apk-artifacts/FLUTTER-VERSION.txt
-          cd build/apk-artifacts
+          cp pubspec.lock build/dist/android-tv/pubspec.lock
+          flutter --version > build/dist/android-tv/FLUTTER-VERSION.txt
+          cd build/dist/android-tv
           sha256sum *.apk > SHA256SUMS.txt
           printf '%s\n' \
             "Source version: $PACKAGE_VERSION" \
@@ -438,7 +432,7 @@ jobs:
         id: upload_arm64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_tv_app/build/apk-artifacts/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-arm64-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_tv_app/build/dist/android-tv/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-arm64-${{ steps.signing.outputs.label }}.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -447,7 +441,7 @@ jobs:
         id: upload_arm32
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_tv_app/build/apk-artifacts/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-arm32-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_tv_app/build/dist/android-tv/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-arm32-${{ steps.signing.outputs.label }}.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -456,7 +450,7 @@ jobs:
         id: upload_x64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_tv_app/build/apk-artifacts/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-x64-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_tv_app/build/dist/android-tv/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-x64-${{ steps.signing.outputs.label }}.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -468,7 +462,7 @@ jobs:
           X64_URL: ${{ steps.upload_x64.outputs.artifact-url }}
         run: |
           printf '[arm64 APK](%s) · [arm32 APK](%s) · [x64 APK](%s)\n' "$ARM64_URL" "$ARM32_URL" "$X64_URL" >> "$GITHUB_STEP_SUMMARY"
-          cat build/apk-artifacts/BUILD-INFO.txt build/apk-artifacts/SHA256SUMS.txt
+          cat build/dist/android-tv/BUILD-INFO.txt build/dist/android-tv/SHA256SUMS.txt
 
       - name: Remove temporary release signing files
         if: always()
@@ -532,18 +526,18 @@ jobs:
           set -euo pipefail
           test -d build/ios/iphoneos/Runner.app
           lipo build/ios/iphoneos/Runner.app/Runner -verify_arch arm64
-          mkdir -p build/ipa/Payload build/artifacts
+          mkdir -p build/ipa/Payload build/dist/ios
           ditto build/ios/iphoneos/Runner.app build/ipa/Payload/Runner.app
-          (cd build/ipa && zip -qry "../artifacts/Simple-Live-${APP_VERSION}-iOS-arm64-Unsigned.ipa" Payload)
-          unzip -t build/artifacts/*.ipa
-          (cd build/artifacts && shasum -a 256 *.ipa > SHA256SUMS.txt)
+          (cd build/ipa && zip -qry "../dist/ios/Simple-Live-${APP_VERSION}-iOS-arm64-Unsigned.ipa" Payload)
+          unzip -t build/dist/ios/*.ipa
+          (cd build/dist/ios && shasum -a 256 *.ipa > SHA256SUMS.txt)
           printf '%s\n' "iOS $APP_VERSION · arm64 · unsigned IPA" 'Requires signing with an Apple development/distribution identity before installation.'
       - name: Upload iOS package
         if: github.event_name != 'pull_request'
         id: upload_package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_app/build/artifacts/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-iOS-arm64-Unsigned.ipa
+          path: simple_live_app/build/dist/ios/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-iOS-arm64-Unsigned.ipa
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -637,8 +631,8 @@ jobs:
           if ($actualVersion -ne "$env:VERSION_NAME.$env:BUILD_NUMBER") { throw "Executable version mismatch: $actualVersion" }
           $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
           if (!(Test-Path $compiler)) { throw 'Preinstalled Inno Setup compiler is missing' }
-          New-Item -ItemType Directory -Force build/artifacts | Out-Null
-          $output = (Resolve-Path 'build/artifacts').Path
+          New-Item -ItemType Directory -Force build/dist/windows | Out-Null
+          $output = (Resolve-Path 'build/dist/windows').Path
           $basename = "Simple-Live-$env:APP_VERSION-Windows-x64-Setup-Unsigned"
           $notice = Join-Path $output 'INSTALL-NOTES.txt'
           @(
@@ -703,7 +697,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Windows-x64-Unsigned
-          path: simple_live_app/build/artifacts/*.exe
+          path: simple_live_app/build/dist/windows/*.exe
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -765,7 +759,7 @@ jobs:
           test -x "$bundle/simple_live_app"
           root=build/deb-root
           mkdir -p "$root/DEBIAN" "$root/opt/simple-live" "$root/usr/bin" \
-            "$root/usr/share/applications" "$root/usr/share/icons/hicolor/192x192/apps" build/artifacts
+            "$root/usr/share/applications" "$root/usr/share/icons/hicolor/192x192/apps" build/dist/linux
           cp -a "$bundle/." "$root/opt/simple-live/"
           install -m 644 ../assets/logo.png "$root/usr/share/icons/hicolor/192x192/apps/com.xycz.simple_live_app.png"
           cat > "$root/usr/bin/simple-live" <<'EOF'
@@ -798,7 +792,7 @@ jobs:
            Includes the complete Flutter application and bundled native libraries.
           EOF
           find "$root" -type d -exec chmod 755 {} +
-          deb="build/artifacts/Simple-Live-${APP_VERSION}-Linux-x64.deb"
+          deb="build/dist/linux/Simple-Live-${APP_VERSION}-Linux-x64.deb"
           dpkg-deb --build --root-owner-group "$root" "$deb"
           dpkg-deb --info "$deb"
           test "$(dpkg-deb -f "$deb" Package)" = simple-live
@@ -820,15 +814,15 @@ jobs:
               fi
             fi
           done < <(find "$extracted/opt/simple-live" -type f -print0)
-          (cd build/artifacts && sha256sum *.deb > SHA256SUMS.txt)
+          (cd build/dist/linux && sha256sum *.deb > SHA256SUMS.txt)
           printf '%s\n' "Linux $APP_VERSION · amd64 · DEB" 'For Ubuntu 22.04 or compatible distributions with libmpv1. Install using sudo apt install ./Simple-Live-*.deb so dependencies are resolved.'
-          cat build/artifacts/SHA256SUMS.txt
+          cat build/dist/linux/SHA256SUMS.txt
       - name: Upload Linux package
         id: upload_package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Linux-x64-Release
-          path: simple_live_app/build/artifacts/*.deb
+          path: simple_live_app/build/dist/linux/*.deb
           archive: false
           if-no-files-found: error
           retention-days: 14

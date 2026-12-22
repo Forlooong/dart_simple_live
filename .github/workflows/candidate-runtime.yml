@@ -1,4 +1,4 @@
-name: Candidate runtime checks
+name: Diagnostics · Candidate runtime
 on:
   workflow_dispatch:
     inputs:

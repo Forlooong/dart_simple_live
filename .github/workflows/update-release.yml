@@ -1,9 +1,9 @@
-name: Prepare or publish update
+name: Release · Review or publish
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful master Build installers run ID (all five platforms)
+        description: Successful master installer build run ID (all five platforms)
         required: true
         type: string
       publish:

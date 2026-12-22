@@ -1,14 +1,28 @@
 # Unified installer builds and version management
 
-One workflow, `Build installers` (`installers.yml`), runs on
-`master` pushes or manually. Its five independent jobs build Android, Android TV,
-iOS, Windows and Linux. A failed platform does not prevent the other jobs
-from completing. Installer builds do not create tags or GitHub Releases.
+## 操作入口
+
+| Actions 名称 | 用途 |
+| --- | --- |
+| `CI · Pull requests` | PR 常规契约检查，不发布 |
+| `Build · Installers` | 在 `master` 手动构建 Android、TV、iOS、Windows、Linux；相关 PR 只做 iOS 验证，不上传安装包 |
+| `Diagnostics · Candidate runtime` | 按需验证候选版启动、覆盖安装和运行 |
+| `Release · Review or publish` | 用同一个成功构建的 run ID 先预览，审核后才发布 |
+
+五个平台独立运行，任何构建都不会自行创建 Release 或标签。
+正式发布仍要求五个平台在同一次构建尝试通过。
+
+## 产物在哪里
+
+- 构建暂存：`simple_live_app/build/dist/{android,ios,windows,linux}/`，
+  TV 单独在 `simple_live_tv_app/build/dist/android-tv/`。这些目录不入库。
+- 下载候选包：打开该次 **Build · Installers** 运行页的 **Artifacts**。发布预览在 **Release · Review or publish** 的 `update-release-review`。
+- 下载正式包：[Releases 最新版](https://github.com/Forlooong/dart_simple_live/releases/latest)。公开包名、更新清单、校验和、许可证、源码包随发行版一起保留；候选包不是发布源。
 
 ## Manual publication and application updates
 
-The separate `Prepare or publish update` workflow accepts a successful `Build
-installers` run ID from this repository's `master` branch. All five jobs must pass
+The separate `Release · Review or publish` workflow accepts a successful
+`Build · Installers` run ID from this repository's `master` branch. All five jobs must pass
 in the same attempt. It checks the nine installer artifacts against their GitHub
 SHA-256 digests and rechecks APK signatures, package IDs, ABI and versions, and the IPA bundle ID and both version fields. Select
 `publish: false` first to inspect the review artifact. Select `publish: true` only
