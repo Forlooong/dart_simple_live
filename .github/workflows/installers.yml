@@ -153,7 +153,7 @@ jobs:
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
           SIGNING_LABEL: ${{ steps.signing.outputs.label }}
-          APP_VERSION: ${{ steps.metadata.outputs.artifact_version }}
+          APP_VERSION: ${{ steps.metadata.outputs.candidate_version }}
           PACKAGE_VERSION: ${{ steps.metadata.outputs.package_version }}
           VERSION_NAME: ${{ steps.metadata.outputs.version }}
           BUILD_NUMBER: ${{ steps.metadata.outputs.build_number }}
@@ -185,13 +185,13 @@ jobs:
               exit 1
             fi
             printf 'Source: %s\nAPK: %s+%s\n' "$PACKAGE_VERSION" "$actual_name" "$actual_code" > "build/dist/android/${abi}-VERSION.txt"
-            cp "$apk" "build/dist/android/Simple-Live-${APP_VERSION}-Android-${arch}-${SIGNING_LABEL}.apk"
+            cp "$apk" "build/dist/android/SimpleLive-${APP_VERSION}-android-${arch}.apk"
           done
           cp pubspec.lock build/dist/android/pubspec.lock
           flutter --version > build/dist/android/FLUTTER-VERSION.txt
           cd build/dist/android
           sha256sum *.apk > SHA256SUMS.txt
-          sha256sum "Simple-Live-${APP_VERSION}-Android-arm64-${SIGNING_LABEL}.apk" > arm64-SHA256SUMS.txt
+          sha256sum "SimpleLive-${APP_VERSION}-android-arm64.apk" > arm64-SHA256SUMS.txt
           printf '%s\n' \
             "Source version: $PACKAGE_VERSION" \
             "Artifact version: $APP_VERSION" \
@@ -211,7 +211,7 @@ jobs:
         id: upload_arm64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_app/build/dist/android/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-arm64-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_app/build/dist/android/SimpleLive-${{ steps.metadata.outputs.candidate_version }}-android-arm64.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -220,7 +220,7 @@ jobs:
         id: upload_arm32
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_app/build/dist/android/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-arm32-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_app/build/dist/android/SimpleLive-${{ steps.metadata.outputs.candidate_version }}-android-arm32.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -229,7 +229,7 @@ jobs:
         id: upload_x64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_app/build/dist/android/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-x64-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_app/build/dist/android/SimpleLive-${{ steps.metadata.outputs.candidate_version }}-android-x64.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -373,7 +373,7 @@ jobs:
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
           SIGNING_LABEL: ${{ steps.signing.outputs.label }}
-          APP_VERSION: ${{ steps.metadata.outputs.artifact_version }}
+          APP_VERSION: ${{ steps.metadata.outputs.candidate_version }}
           PACKAGE_VERSION: ${{ steps.metadata.outputs.package_version }}
           VERSION_NAME: ${{ steps.metadata.outputs.version }}
           BUILD_NUMBER: ${{ steps.metadata.outputs.build_number }}
@@ -405,7 +405,7 @@ jobs:
               exit 1
             fi
             printf 'Source: %s\nAPK: %s+%s\n' "$PACKAGE_VERSION" "$actual_name" "$actual_code" > "build/dist/android-tv/${abi}-VERSION.txt"
-            cp "$apk" "build/dist/android-tv/Simple-Live-${APP_VERSION}-Android-TV-${arch}-${SIGNING_LABEL}.apk"
+            cp "$apk" "build/dist/android-tv/SimpleLive-${APP_VERSION}-android-tv-${arch}.apk"
           done
           cp pubspec.lock build/dist/android-tv/pubspec.lock
           flutter --version > build/dist/android-tv/FLUTTER-VERSION.txt
@@ -432,7 +432,7 @@ jobs:
         id: upload_arm64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_tv_app/build/dist/android-tv/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-arm64-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_tv_app/build/dist/android-tv/SimpleLive-${{ steps.metadata.outputs.candidate_version }}-android-tv-arm64.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -441,7 +441,7 @@ jobs:
         id: upload_arm32
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_tv_app/build/dist/android-tv/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-arm32-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_tv_app/build/dist/android-tv/SimpleLive-${{ steps.metadata.outputs.candidate_version }}-android-tv-arm32.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -450,7 +450,7 @@ jobs:
         id: upload_x64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_tv_app/build/dist/android-tv/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Android-TV-x64-${{ steps.signing.outputs.label }}.apk
+          path: simple_live_tv_app/build/dist/android-tv/SimpleLive-${{ steps.metadata.outputs.candidate_version }}-android-tv-x64.apk
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -521,14 +521,14 @@ jobs:
         run: python ../tool/verify_installer_identity.py ios "build/ios/iphoneos/Runner.app" "$PACKAGE_VERSION"
       - name: Package unsigned IPA
         env:
-          APP_VERSION: ${{ steps.metadata.outputs.artifact_version }}
+          APP_VERSION: ${{ steps.metadata.outputs.candidate_version }}
         run: |
           set -euo pipefail
           test -d build/ios/iphoneos/Runner.app
           lipo build/ios/iphoneos/Runner.app/Runner -verify_arch arm64
           mkdir -p build/ipa/Payload build/dist/ios
           ditto build/ios/iphoneos/Runner.app build/ipa/Payload/Runner.app
-          (cd build/ipa && zip -qry "../dist/ios/Simple-Live-${APP_VERSION}-iOS-arm64-Unsigned.ipa" Payload)
+          (cd build/ipa && zip -qry "../dist/ios/SimpleLive-${APP_VERSION}-ios-arm64-unsigned.ipa" Payload)
           unzip -t build/dist/ios/*.ipa
           (cd build/dist/ios && shasum -a 256 *.ipa > SHA256SUMS.txt)
           printf '%s\n' "iOS $APP_VERSION · arm64 · unsigned IPA" 'Requires signing with an Apple development/distribution identity before installation.'
@@ -537,7 +537,7 @@ jobs:
         id: upload_package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: simple_live_app/build/dist/ios/Simple-Live-${{ steps.metadata.outputs.artifact_version }}-iOS-arm64-Unsigned.ipa
+          path: simple_live_app/build/dist/ios/SimpleLive-${{ steps.metadata.outputs.candidate_version }}-ios-arm64-unsigned.ipa
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -619,7 +619,7 @@ jobs:
       - name: Package and verify Windows installer
         shell: pwsh
         env:
-          APP_VERSION: ${{ steps.metadata.outputs.artifact_version }}
+          APP_VERSION: ${{ steps.metadata.outputs.candidate_version }}
           VERSION_NAME: ${{ steps.metadata.outputs.version }}
           BUILD_NUMBER: ${{ steps.metadata.outputs.build_number }}
         run: |
@@ -633,7 +633,7 @@ jobs:
           if (!(Test-Path $compiler)) { throw 'Preinstalled Inno Setup compiler is missing' }
           New-Item -ItemType Directory -Force build/dist/windows | Out-Null
           $output = (Resolve-Path 'build/dist/windows').Path
-          $basename = "Simple-Live-$env:APP_VERSION-Windows-x64-Setup-Unsigned"
+          $basename = "SimpleLive-$env:APP_VERSION-windows-x64-unsigned"
           $notice = Join-Path $output 'INSTALL-NOTES.txt'
           @(
             'Unsigned Simple Live installer. Windows may show an unknown-publisher warning.'
@@ -696,7 +696,7 @@ jobs:
         id: upload_package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Windows-x64-Unsigned
+          name: SimpleLive-${{ steps.metadata.outputs.candidate_version }}-windows-x64-unsigned
           path: simple_live_app/build/dist/windows/*.exe
           archive: false
           if-no-files-found: error
@@ -751,7 +751,7 @@ jobs:
         run: python ../tool/verify_native_bundle.py linux build/linux/x64/release/bundle
       - name: Package and verify Linux DEB
         env:
-          APP_VERSION: ${{ steps.metadata.outputs.artifact_version }}
+          APP_VERSION: ${{ steps.metadata.outputs.candidate_version }}
           PACKAGE_VERSION: ${{ steps.metadata.outputs.package_version }}
         run: |
           set -euo pipefail
@@ -792,7 +792,7 @@ jobs:
            Includes the complete Flutter application and bundled native libraries.
           EOF
           find "$root" -type d -exec chmod 755 {} +
-          deb="build/dist/linux/Simple-Live-${APP_VERSION}-Linux-x64.deb"
+          deb="build/dist/linux/SimpleLive-${APP_VERSION}-linux-x64.deb"
           dpkg-deb --build --root-owner-group "$root" "$deb"
           dpkg-deb --info "$deb"
           test "$(dpkg-deb -f "$deb" Package)" = simple-live
@@ -815,13 +815,13 @@ jobs:
             fi
           done < <(find "$extracted/opt/simple-live" -type f -print0)
           (cd build/dist/linux && sha256sum *.deb > SHA256SUMS.txt)
-          printf '%s\n' "Linux $APP_VERSION · amd64 · DEB" 'For Ubuntu 22.04 or compatible distributions with libmpv1. Install using sudo apt install ./Simple-Live-*.deb so dependencies are resolved.'
+          printf '%s\n' "Linux $APP_VERSION · amd64 · DEB" 'For Ubuntu 22.04 or compatible distributions with libmpv1. Install using sudo apt install ./SimpleLive-*.deb so dependencies are resolved.'
           cat build/dist/linux/SHA256SUMS.txt
       - name: Upload Linux package
         id: upload_package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: Simple-Live-${{ steps.metadata.outputs.artifact_version }}-Linux-x64-Release
+          name: SimpleLive-${{ steps.metadata.outputs.candidate_version }}-linux-x64
           path: simple_live_app/build/dist/linux/*.deb
           archive: false
           if-no-files-found: error

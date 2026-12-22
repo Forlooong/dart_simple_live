@@ -17,7 +17,13 @@
 - 构建暂存：`simple_live_app/build/dist/{android,ios,windows,linux}/`，
   TV 单独在 `simple_live_tv_app/build/dist/android-tv/`。这些目录不入库。
 - 下载候选包：打开该次 **Build · Installers** 运行页的 **Artifacts**。发布预览在 **Release · Review or publish** 的 `update-release-review`。
-- 下载正式包：[Releases 最新版](https://github.com/Forlooong/dart_simple_live/releases/latest)。公开包名、更新清单、校验和、许可证、源码包随发行版一起保留；候选包不是发布源。
+- 下载正式包：[Releases 最新版](https://github.com/Forlooong/dart_simple_live/releases/latest)。更新清单、校验和、许可证、源码包随发行版一起保留；候选包不是发布源。
+
+### 包名
+
+- 候选包：`SimpleLive-1.12.43-b11144-r35.2-android-arm64.apk`（含构建号、运行号和尝试次数，提交 SHA 仍可在运行和清单中核对）。
+- 正式包：`SimpleLive-1.12.43-android-arm64.apk`。TV 用 `android-tv`，iOS 和 Windows 未签名包保留 `unsigned`。
+- `update.json`、校验和、已发布版本的文件名和下载链接不改。
 
 ## Manual publication and application updates
 
@@ -123,7 +129,7 @@ building, including Android's maximum versionCode and Windows uint16 components.
   Microsoft Visual C++ 2015–2022 x64 runtime is required.
 - Linux: amd64 DEB, package name `simple-live`, app path `/opt/simple-live`. CI
   verifies package version/architecture and runtime libraries. Install with
-  `sudo apt install ./Simple-Live-*.deb` on Ubuntu 22.04 or a compatible system
+  `sudo apt install ./SimpleLive-*.deb` on Ubuntu 22.04 or a compatible system
   providing libmpv1. Package upgrades retain the stable package identity.
 
 ## Stable signing from the new baseline onward
@@ -145,7 +151,7 @@ TestSigned installers is outside this baseline. Installing the baseline over an
 old app with a different key will still fail. A new key cannot recover that old
 update path. Do not automatically uninstall or clear old data. After choosing and
 installing the new baseline, subsequent builds must retain its signing identity.
-`ReleaseSigned` means configured signing was used, not that every historical
+Legacy `ReleaseSigned` names meant configured signing was used, not that every historical
 certificate was matched. Verify an actual baseline-to-next-version device update
 before claiming end-to-end upgrade success.
 

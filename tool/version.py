@@ -175,6 +175,10 @@ def check_history(root, app):
             return
 
 
+def candidate_version(version, run, attempt):
+    return f"{version.replace('+', '-b')}-r{run}.{attempt}"
+
+
 def build_metadata(version, environment, app="main"):
     validate_version(app, version)
     sha = environment["GITHUB_SHA"]
@@ -192,6 +196,7 @@ def build_metadata(version, environment, app="main"):
         "build_number": build,
         "package_version": version,
         "artifact_version": f"{version}-r{run}.{attempt}-{sha[:7]}",
+        "candidate_version": candidate_version(version, run, attempt),
     }
 
 
