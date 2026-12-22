@@ -1,5 +1,5 @@
 name: Build · Installers
-run-name: "Build all platforms · Main 1.12.44+11145 · TV 1.7.34+10639 · #${{ github.run_number }}"
+run-name: "Build all platforms · Main 1.12.45+11146 · TV 1.7.35+10640 · #${{ github.run_number }}"
 
 on:
   pull_request:
@@ -471,7 +471,7 @@ jobs:
 
   ios:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       # connectivity_plus uses APIs introduced in the Apple 26 SDKs.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -488,6 +488,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
+      - name: Verify selected Xcode
+        run: |
+          test -d "$DEVELOPER_DIR" || { echo "Missing selected Xcode: $DEVELOPER_DIR"; exit 1; }
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          uname -m
+          xcrun simctl list runtimes
       - name: Check version and prepare build identity
         id: metadata
         run: python ../tool/version.py metadata main
@@ -505,11 +512,6 @@ jobs:
       - uses: ./.github/actions/check-native
       - name: Test native assets on iOS simulator
         run: python ../tool/test_ios_native.py
-      - name: Verify selected Xcode
-        run: |
-          test -d "$DEVELOPER_DIR" || { echo "Missing selected Xcode: $DEVELOPER_DIR"; exit 1; }
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
       - name: Build unsigned iOS app
         # Regenerate release-only plugin registration after running integration tests.
         run: flutter build ios --release --no-codesign

@@ -69,7 +69,7 @@ A historical identity is needed only if old-version compatibility is chosen.
 
 ## Publication
 
-The unified workflow uploads only APK, IPA, EXE and DEB files as individual
+The unified workflow uploads only APK, IPA, DMG, EXE and DEB files as individual
 Actions artifacts, retained for 14 days. It does not create tags or GitHub Releases.
 Checksums/build details stay in the workflow summary, not extra downloaded files.
 Never advertise historical TestSigned builds as seamless upgrades. A green build
