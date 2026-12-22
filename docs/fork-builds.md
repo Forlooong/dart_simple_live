@@ -5,7 +5,7 @@
 | Actions 名称 | 用途 |
 | --- | --- |
 | `CI · Pull requests` | PR 常规契约检查，不发布 |
-| `Build · Installers` | 在 `master` 手动构建 Android、TV、iOS、Windows、Linux；相关 PR 只做 iOS 验证，不上传安装包 |
+| `Build · Installers` | 在 `master` 手动构建 Android、TV、iOS、Windows、Linux；相关 PR 做 iOS 和仓库内 Windows 验证，不上传安装包 |
 | `Diagnostics · Candidate runtime` | 按需验证候选版启动、覆盖安装和运行 |
 | `Release · Review or publish` | 用同一个成功构建的 run ID 先预览，审核后才发布 |
 

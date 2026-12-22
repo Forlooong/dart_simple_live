@@ -1,5 +1,5 @@
 name: Build · Installers
-run-name: "Build all platforms · Main 1.12.42+11143 · TV 1.7.32+10637 · #${{ github.run_number }}"
+run-name: "Build all platforms · Main 1.12.43+11144 · TV 1.7.33+10638 · #${{ github.run_number }}"
 
 on:
   pull_request:
@@ -693,6 +693,7 @@ jobs:
           "Windows $env:APP_VERSION · x64 · unsigned installer EXE. Requires Microsoft Visual C++ x64 runtime."
           "$($hash.Hash.ToLower())  $basename.exe"
       - name: Upload Windows package
+        if: github.event_name != 'pull_request'
         id: upload_package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -702,6 +703,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Summarize download
+        if: github.event_name != 'pull_request'
         env:
           DOWNLOAD_URL: ${{ steps.upload_package.outputs.artifact-url }}
         run: printf '[Windows EXE · unsigned](%s)\n' "$DOWNLOAD_URL" >> "$GITHUB_STEP_SUMMARY"
