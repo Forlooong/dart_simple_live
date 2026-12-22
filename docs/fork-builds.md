@@ -1,14 +1,34 @@
 # Unified installer builds and version management
 
-One workflow, `Build installers` (`installers.yml`), runs on
-`master` pushes or manually. Its five independent jobs build Android, Android TV,
-iOS, Windows and Linux. A failed platform does not prevent the other jobs
-from completing. Installer builds do not create tags or GitHub Releases.
+## 操作入口
+
+| Actions 名称 | 用途 |
+| --- | --- |
+| `CI · Pull requests` | PR 常规契约检查，不发布 |
+| `Build · Installers` | 在 `master` 手动构建 Android、TV、iOS、Windows、Linux；相关 PR 做 iOS 和仓库内 Windows 验证，不上传安装包 |
+| `Diagnostics · Candidate runtime` | 按需验证候选版启动、覆盖安装和运行 |
+| `Release · Review or publish` | 用同一个成功构建的 run ID 先预览，审核后才发布 |
+
+五个平台独立运行，任何构建都不会自行创建 Release 或标签。
+正式发布仍要求五个平台在同一次构建尝试通过。
+
+## 产物在哪里
+
+- 构建暂存：`simple_live_app/build/dist/{android,ios,windows,linux}/`，
+  TV 单独在 `simple_live_tv_app/build/dist/android-tv/`。这些目录不入库。
+- 下载候选包：打开该次 **Build · Installers** 运行页的 **Artifacts**。发布预览在 **Release · Review or publish** 的 `update-release-review`。
+- 下载正式包：[Releases 最新版](https://github.com/Forlooong/dart_simple_live/releases/latest)。更新清单、校验和、许可证、源码包随发行版一起保留；候选包不是发布源。
+
+### 包名
+
+- 候选包：`SimpleLive-1.12.43-b11144-r35.2-android-arm64.apk`（含构建号、运行号和尝试次数，提交 SHA 仍可在运行和清单中核对）。
+- 正式包：`SimpleLive-1.12.43-android-arm64.apk`。TV 用 `android-tv`，iOS 和 Windows 未签名包保留 `unsigned`。
+- `update.json`、校验和、已发布版本的文件名和下载链接不改。
 
 ## Manual publication and application updates
 
-The separate `Prepare or publish update` workflow accepts a successful `Build
-installers` run ID from this repository's `master` branch. All five jobs must pass
+The separate `Release · Review or publish` workflow accepts a successful
+`Build · Installers` run ID from this repository's `master` branch. All five jobs must pass
 in the same attempt. It checks the nine installer artifacts against their GitHub
 SHA-256 digests and rechecks APK signatures, package IDs, ABI and versions, and the IPA bundle ID and both version fields. Select
 `publish: false` first to inspect the review artifact. Select `publish: true` only
@@ -109,7 +129,7 @@ building, including Android's maximum versionCode and Windows uint16 components.
   Microsoft Visual C++ 2015–2022 x64 runtime is required.
 - Linux: amd64 DEB, package name `simple-live`, app path `/opt/simple-live`. CI
   verifies package version/architecture and runtime libraries. Install with
-  `sudo apt install ./Simple-Live-*.deb` on Ubuntu 22.04 or a compatible system
+  `sudo apt install ./SimpleLive-*.deb` on Ubuntu 22.04 or a compatible system
   providing libmpv1. Package upgrades retain the stable package identity.
 
 ## Stable signing from the new baseline onward
@@ -131,7 +151,7 @@ TestSigned installers is outside this baseline. Installing the baseline over an
 old app with a different key will still fail. A new key cannot recover that old
 update path. Do not automatically uninstall or clear old data. After choosing and
 installing the new baseline, subsequent builds must retain its signing identity.
-`ReleaseSigned` means configured signing was used, not that every historical
+Legacy `ReleaseSigned` names meant configured signing was used, not that every historical
 certificate was matched. Verify an actual baseline-to-next-version device update
 before claiming end-to-end upgrade success.
 

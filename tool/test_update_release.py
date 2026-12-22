@@ -9,12 +9,35 @@ import tempfile
 from subprocess import CompletedProcess
 from unittest.mock import patch
 from prepare_update_release import (
-    JOBS, TARGETS, minimum_sdk, notes_for_app, release_body, release_changes, sha,
+    JOBS, TARGETS, installer_names, select_installer, minimum_sdk, notes_for_app, release_body, release_changes, sha,
     validate_run, verify_ipa, verify_uploaded,
 )
 
 
 class UpdateReleaseTest(unittest.TestCase):
+    def test_short_installer_names_keep_platform_arch_and_candidate_identity(self):
+        cases = [
+            ('main', 'android', 'arm64', 'android-arm64.apk'),
+            ('tv', 'android', 'x64', 'android-tv-x64.apk'),
+            ('main', 'ios', 'arm64', 'ios-arm64-unsigned.ipa'),
+            ('main', 'windows', 'x64', 'windows-x64-unsigned.exe'),
+            ('main', 'linux', 'x64', 'linux-x64.deb'),
+        ]
+        for app, platform, arch, suffix in cases:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(installer_names(app, platform, arch, '1.12.43', 11144, 35, 2), (
+                    'SimpleLive-1.12.43-b11144-r35.2-' + suffix,
+                    'SimpleLive-1.12.43-' + suffix))
+
+    def test_installer_accepts_old_candidate_but_rejects_ambiguous_inputs(self):
+        old = {'name': 'old.apk'}
+        new = {'name': 'new.apk'}
+        self.assertIs(select_installer([old], 'new.apk', 'old.apk'), old)
+        self.assertIs(select_installer([new], 'new.apk', 'old.apk'), new)
+        for artifacts in ([], [old, new]):
+            with self.assertRaises(ValueError):
+                select_installer(artifacts, 'new.apk', 'old.apk')
+
     def test_versioned_notes_can_target_main_and_tv(self):
         notes = '## 共通\n修复播放器\n\n## 主应用\n修复提醒\n\n## TV\n修复焦点'
         self.assertEqual(notes_for_app(notes, 'main'), '共通\n修复播放器\n\n主应用\n修复提醒')

@@ -127,7 +127,7 @@ class InstallerIdentityTest(unittest.TestCase):
         self.assertIn("test_ios_native.py", ios)
         self.assertIn("flutter build ios --release --no-codesign", ios)
         self.assertIn("verify_installer_identity.py ios", ios)
-        self.assertIn("-iOS-arm64-Unsigned.ipa", ios)
+        self.assertIn("-ios-arm64-unsigned.ipa", ios)
         upload_refs = re.findall(r"uses: actions/upload-artifact@([^\s]+)", workflow)
         self.assertEqual(len(upload_refs), 9)
         for ref in upload_refs:

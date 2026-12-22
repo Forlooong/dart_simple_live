@@ -13,6 +13,7 @@ import zipfile
 from publish_prerelease import GitHub, require
 from verify_apk_signer import expected_signer, verify_report
 from verify_installer_identity import BUNDLE_IDS
+from version import candidate_version
 
 REPOSITORY = 'Forlooong/dart_simple_live'
 JOBS = {'android-apk', 'tv-apk', 'ios', 'windows', 'linux'}
@@ -20,6 +21,20 @@ TARGETS = [('main', 'Android', 'android', arch) for arch in ('arm32', 'arm64', '
     ('tv', 'Android-TV', 'android', arch) for arch in ('arm32', 'arm64', 'x64')] + [
     ('main', 'Windows', 'windows', 'x64'), ('main', 'Linux', 'linux', 'x64'),
     ('main', 'iOS', 'ios', 'arm64')]
+
+
+def installer_names(app, platform, arch, name, build, run_number, run_attempt):
+    label = 'android-tv' if app == 'tv' else platform
+    suffix = {'android': f'{label}-{arch}.apk', 'ios': 'ios-arm64-unsigned.ipa',
+              'windows': 'windows-x64-unsigned.exe', 'linux': 'linux-x64.deb'}[platform]
+    candidate = candidate_version(f'{name}+{build}', run_number, run_attempt)
+    return f'SimpleLive-{candidate}-{suffix}', f'SimpleLive-{name}-{suffix}'
+
+
+def select_installer(artifacts, candidate_name, legacy_name):
+    matches = [a for a in artifacts if a['name'] in (candidate_name, legacy_name)]
+    require(len(matches) == 1, f'Expected exactly one installer for {candidate_name}')
+    return matches[0]
 
 
 def sha(path):
@@ -165,10 +180,10 @@ def main():
         suffix = {'android': f'{arch}-ReleaseSigned.apk',
                   'windows': 'x64-Setup-Unsigned.exe', 'linux': 'x64.deb',
                   'ios': 'arm64-Unsigned.ipa'}[platform]
-        filename = f'Simple-Live-{identity}-{label}-{suffix}'
-        matches = [a for a in artifacts if a['name'] == filename]
-        require(len(matches) == 1, f'Missing installer {filename}')
-        artifact = matches[0]
+        legacy_name = f'Simple-Live-{identity}-{label}-{suffix}'
+        candidate_name, filename = installer_names(
+            app, platform, arch, name, build, run['run_number'], run['run_attempt'])
+        artifact = select_installer(artifacts, candidate_name, legacy_name)
         require(not artifact['expired'] and artifact.get('digest', '').startswith('sha256:') and
                 artifact['workflow_run']['head_sha'] == actual, 'Invalid artifact provenance')
         raw = output / (filename + '.download')
@@ -178,8 +193,8 @@ def main():
         # v7 non-archived artifacts are raw; older APIs may wrap a single file.
         if zipfile.is_zipfile(raw):
             with zipfile.ZipFile(raw) as archive:
-                if archive.namelist() == [filename]:
-                    with archive.open(filename) as source, target.open('xb') as dest:
+                if archive.namelist() == [artifact['name']]:
+                    with archive.open(artifact['name']) as source, target.open('xb') as dest:
                         shutil.copyfileobj(source, dest)
         if not target.exists():
             raw.rename(target)
